@@ -23,11 +23,17 @@ export default class Explorador {
   // esté activo, en cuyo caso corta ahí mismo apenas encuentra más de un
   // thread preparado sin secuencia forzada que lo resuelva (ver `explorar`).
   //
+  // `secuencia` tiene un id por cada next() del generador, contando también los
+  // pasos donde no había elección (un solo preparado): así cada posición cae
+  // siempre en el mismo punto de la ejecución.
+  //
   // Devuelve:
   //   - valoresFinales: resultado de mem.mostrarMemoria() al terminar (o al cortar)
   //   - deadlock: mensaje de error si la ejecución terminó en deadlock, si no null
-  //   - bifurcacion: { indice, idsPreparados } del primer punto de decisión no
-  //     resuelto por `secuencia` (null si la secuencia alcanzó para llegar al final)
+  //   - bifurcacion: { secuencia, idsPreparados } del primer punto de decisión no
+  //     resuelto por `secuencia` (null si la secuencia alcanzó para llegar al
+  //     final). Su `secuencia` es la que lleva hasta ese punto: la recibida más
+  //     los pasos sin elección que se dieron después — la base de las ramas hijas.
   ejecutarSecuencia(secuencia = [], { detenerEnBifurcacion = false } = {}) {
     const mem = new Memoria();
     const consolaVirtual = { lines: [], log(msg) { this.lines.push(msg); } };
@@ -39,6 +45,7 @@ export default class Explorador {
     let indice = 0;
     let deadlock = null;
     let bifurcacion = null;
+    const pasosSinEleccion = [];
 
     try {
       let result = generador.next();
@@ -49,9 +56,12 @@ export default class Explorador {
         } else if (detenerEnBifurcacion) {
           const preparados = estadoGlobal.threadPreparados();
           if (preparados.length > 1) {
-            bifurcacion = { indice, idsPreparados: preparados.map(th => th.id) };
+            bifurcacion = { secuencia: [...secuencia, ...pasosSinEleccion], idsPreparados: preparados.map(th => th.id) };
             break;
           }
+          // Sin elección: corre el único preparado (o ninguno, null). Se anota
+          // igual para que las ramas hijas no apliquen su elección antes de tiempo.
+          pasosSinEleccion.push(preparados[0]?.id ?? null);
         }
         result = generador.next();
       }
@@ -238,12 +248,14 @@ export default class Explorador {
       onProgreso(resultado.caminosExplorados, maxCaminos);
     };
 
-    const explorarDesde = (secuencia) => {
+    // `profundidad`: cuántas bifurcaciones se eligieron para llegar acá (la
+    // secuencia es más larga: incluye también los pasos sin elección).
+    const explorarDesde = (secuencia, profundidad) => {
       if (resultado.caminosExplorados >= maxCaminos) {
         resultado.truncado = true;
         return;
       }
-      if (secuencia.length >= maxProfundidad) {
+      if (profundidad >= maxProfundidad) {
         resultado.truncado = true;
         resultado.caminosExplorados++;
         avisarProgreso();
@@ -262,10 +274,15 @@ export default class Explorador {
         // otro thread se adelanta). Aleatorizar no cambia la corrección
         // (sigue siendo exhaustivo si no hay límite) pero da mucha mejor
         // cobertura del espacio dentro de maxCaminos.
-        const idsBarajados = Explorador.#barajar(r.bifurcacion.idsPreparados);
-        const candidatos = this.#candidatosRelevantes(secuencia, idsBarajados);
+        // Las ramas parten de la secuencia que llega exactamente a la
+        // bifurcación (con los pasos sin elección incluidos): si partieran del
+        // prefijo, la elección se aplicaría antes de tiempo y el sondeo de
+        // candidatos se haría sobre un estado anterior al real.
+        const { secuencia: hastaBifurcacion, idsPreparados } = r.bifurcacion;
+        const idsBarajados = Explorador.#barajar(idsPreparados);
+        const candidatos = this.#candidatosRelevantes(hastaBifurcacion, idsBarajados);
         for (const id of candidatos) {
-          explorarDesde([...secuencia, id]);
+          explorarDesde([...hastaBifurcacion, id], profundidad + 1);
           if (resultado.caminosExplorados >= maxCaminos) {
             resultado.truncado = true;
             return;
@@ -291,7 +308,7 @@ export default class Explorador {
       }
     };
 
-    explorarDesde([]);
+    explorarDesde([], 0);
     return resultado;
   }
 }

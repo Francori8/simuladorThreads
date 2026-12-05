@@ -164,6 +164,42 @@ test("la secuencia de cada deadlock encontrado lo reproduce exactamente", () => 
   }
 });
 
+test("las ramas parten exactamente de la bifurcación, contando los pasos sin elección", () => {
+  // Con semáforos hay tramos con un solo thread preparado entre el final de
+  // la secuencia forzada y la bifurcación. Si la rama hija agregara su elección
+  // al prefijo sin esos pasos, se aplicaría antes de tiempo.
+  const codigo = `
+    global Semaphore a = new Semaphore(1)
+    global Semaphore b = new Semaphore(1)
+    Thread(1, 'T1'){
+      a.acquire()
+      b.acquire()
+      a.release()
+      b.release()
+    }
+    Thread(1, 'T2'){
+      b.acquire()
+      a.acquire()
+      b.release()
+      a.release()
+    }
+  `;
+  const exp = new Explorador(codigo);
+  const pendientes = [[]];
+  let nodos = 0, conPasosSinEleccion = 0;
+  while (pendientes.length > 0 && nodos < 300) {
+    const secuencia = pendientes.pop();
+    const { bifurcacion } = exp.ejecutarSecuencia(secuencia, { detenerEnBifurcacion: true });
+    if (!bifurcacion) continue;
+    nodos++;
+    if (bifurcacion.secuencia.length > secuencia.length) conPasosSinEleccion++;
+    const otraVez = exp.ejecutarSecuencia(bifurcacion.secuencia, { detenerEnBifurcacion: true }).bifurcacion;
+    assert.deepEqual(otraVez.secuencia, bifurcacion.secuencia, "la secuencia de la bifurcación tiene que llegar justo a ella");
+    for (const id of bifurcacion.idsPreparados) pendientes.push([...bifurcacion.secuencia, id]);
+  }
+  assert.ok(conPasosSinEleccion > 0, "el programa tiene que cubrir el caso de pasos sin elección antes de bifurcar");
+});
+
 test("ejecutarSecuencia es determinista también con monitores (la pelea por el lock usa azar con semilla)", () => {
   const codigo = `
     monitor M {
