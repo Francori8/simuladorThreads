@@ -316,7 +316,7 @@ Ejemplos de deadlock están en la categoría **Errores**:
 - [x] **Representación de objetos en variables/traza** — `Instancia.toString()` (`clase.js`) e `InstanciaMonitor.toString()` (`monitor.js`) ahora muestran los atributos internos (ej. `Contador(valor: 3)`) en vez de `[Contador]`, usando un helper común `formatearAtributos()` (`memoria.js`) con protección de recursión consistente entre ambas clases
 - [ ] ~~Resaltar en el editor la línea correspondiente al pasar el mouse sobre un paso de la traza~~ — **descartado por ahora**. Investigado: el parser no propaga número de línea a las instrucciones hoy, pero sería viable agregarlo asignando `instr.linea` después de cada `new` en `parser.js` (sin tocar las ~55 clases de `instrucciones.js`). Se descarta igual porque el beneficio pedagógico es marginal (el alumno ya ve la instrucción como texto en la traza) frente al costo: tocar ~55 puntos del parser y resolver qué pasa si el código se edita después de ejecutar (la línea quedaría desincronizada)
 
-### Model checking — modo "Verificar" (plan, no implementado)
+### Model checking — modo "Verificar"
 
 Idea: agregar un tercer modo de ejecución (junto a "Ejecutar" y "Paso a paso") que en vez de correr **un** entrelazado al azar (como hace hoy el scheduler probabilístico), **explora exhaustivamente todos los entrelazados posibles** de las instrucciones y reporta si alguno lleva a deadlock o si distintas variables globales pueden terminar con valores distintos según el orden — evidenciando race conditions sin que el usuario tenga que predecir nada de antemano.
 
@@ -392,9 +392,9 @@ Se decidió (2026-08-01) no perseguir esa optimización de fondo y avanzar a la 
 
 **Etapa 3 — worker + UI**
 
-7. `explorador.worker.js`: mismo patrón que `simulador.worker.js`, corre `Explorador.explorar()` y postea progreso cada N caminos (para barra de progreso) y el resultado final.
-8. UI mínima: botón "Verificar" en `index.html`, resultado en texto plano en un panel nuevo (reusar estilos de `panel-error` / `panel` existentes en `style.css`).
-9. UI: cargar un camino específico (deadlock o el que produjo cada valor distinto) en el visor de traza / paso a paso ya existente — probablemente reusando `secuenciaPrevia` como input para `pasoapaso.worker.js` en modo "forzar esta secuencia exacta".
+7. [x] `explorador.worker.js`: mismo patrón que `simulador.worker.js`, corre `Explorador.explorar()` y postea progreso cada N caminos (para barra de progreso) y el resultado final.
+8. [x] UI mínima: botón "Verificar" en `index.html`, resultado en texto plano en un panel nuevo (reusar estilos de `panel-error` / `panel` existentes en `style.css`).
+9. [x] UI: cargar un camino de deadlock en Paso a paso — `verificar.js` muestra un botón por cada uno de los 3 caminos más cortos; `pasoapaso.worker.js` recibe la `secuencia` y la fuerza con las mismas reglas que `Explorador.ejecutarSecuencia` (`EstadoGlobal.usarReglasDeterministas()`: sin sorteo del scheduler y con azar de semilla fija para la pelea por el lock de un monitor, `azar.js`). Pendiente: lo mismo para el camino que produjo cada valor final distinto.
 
 Cada tarea de la Etapa 1 y 2 es commiteable por separado y verificable con `node --test`, sin depender de la UI — se puede parar en cualquier punto entre etapas y ya queda algo útil y probado.
 
@@ -454,6 +454,7 @@ Hay dos modos de ejecución, cada uno con su propio worker:
 | `clase.js` | Clases `Clase` e `Instancia` para el modelo de objetos |
 | `monitor.js` | Clases `Monitor`, `InstanciaMonitor` y `VariableCondicion` |
 | `canal.js` | Clases `Canal` y `Request` para comunicación por mensajes |
-| `listaCircular.js` | Estructura para ciclos con interleaving |
+| `traza.js` | Arma en el DOM las entradas de la traza (con `textContent`), para Ejecutar/Comparar y Paso a paso |
+| `azar.js` | Generador pseudoaleatorio con semilla, para que el Explorador y la reproducción de un camino sean deterministas |
 | `ejemplo.js` | Ejemplos precargados por categoría |
 | `errores.js` | Clase ErrorSimulador para errores de parse y runtime |

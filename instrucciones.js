@@ -1,4 +1,3 @@
-import { ListaCircular } from "./listaCircular.js";
 import { ErrorSimulador } from "./errores.js";
 import { Instancia } from "./clase.js";
 import { InstanciaMonitor } from "./monitor.js";
@@ -264,7 +263,10 @@ export class Condicional extends Instruccion {
     this.condicion = condicion;
   }
 
-  reiniciar() { this.condicion.reiniciar(); }
+  reiniciar() {
+    super.reiniciar();
+    this.condicion.reiniciar();
+  }
 
   resolver(hilo) {
     if (!this.condicion.estaResuelto()) {
@@ -277,104 +279,6 @@ export class Condicional extends Instruccion {
 
   esInstruccionConBloque() { return true; }
   toString() { return `if (${this.condicion.toString()}) { ... }`; }
-}
-
-export class Ciclo extends Instruccion {
-  constructor(condicion, bloque, maximo) {
-    super();
-    this.condicion = condicion;
-    this.bloque = new ListaCircular(bloque);
-    this.maximo = maximo;
-    this._evaluandoCondicion = false;
-  }
-
-  terminado() { this.resuelto = true; }
-
-  reiniciar() {
-    super.reiniciar();
-    this.maximo--;
-    this.condicion.reiniciar();
-    this._evaluandoCondicion = false;
-    // El bloque se reinicia al fin de cada vuelta en resolver()
-  }
-
-  reiniciarParaLlamada() {
-    this.resuelto = false;
-    this.condicion.reiniciar();
-    this._evaluandoCondicion = false;
-    // Reiniciar cada instrucción del bloque recursivamente
-    this.bloque.lista.forEach(i => i.reiniciarParaLlamada ? i.reiniciarParaLlamada() : i.reiniciar());
-    this.bloque.indice = 0;
-  }
-
-  resolver(hilo) {
-    if (this.maximo === 0) {
-      this.resuelto = true;
-      hilo.resolverMaximoCiclos();
-      return;
-    }
-
-    // Mientras evaluamos la condición, no ejecutar el bloque
-    if (this._evaluandoCondicion) {
-      if (!this.condicion.estaResuelto()) {
-        this.condicion.resolver(hilo);
-      } else {
-        this._evaluandoCondicion = false;
-        hilo.resolverSeguirCiclo(this.condicion.resolverPuro(), this);
-      }
-      return;
-    }
-
-    const siguiente = this.bloque.siguienteElemento();
-
-    if (siguiente.estaResuelto()) {
-      this.bloque.pasarElemento();
-      const proxima = this.bloque.siguienteElemento();
-      if (proxima.estaResuelto()) {
-        // Fin de vuelta: reiniciar bloque y pasar a evaluar condición
-        this.bloque.reiniciarTodos();
-        this._evaluandoCondicion = true;
-        this.condicion.resolver(hilo);
-      }
-    } else {
-      hilo.pushContexto(siguiente);
-      siguiente.resolver(hilo);
-      hilo.popContexto();
-    }
-  }
-
-  toString() { return `while (${this.condicion.toString()}) { ... }`; }
-}
-
-export class While extends Instruccion {
-  constructor(condicion, max) {
-    super();
-    this.condicion = condicion;
-    this.max = max;
-  }
-
-  reiniciar() {
-    super.reiniciar();
-    this.condicion.reiniciar();
-  }
-
-  reiniciarParaLlamada() {
-    this.reiniciar();
-  }
-
-  resolver(hilo) {
-    if (!this.condicion.estaResuelto()) {
-      this.condicion.resolver(hilo);
-    } else {
-      const valor = this.condicion.resolverPuro();
-      this.condicion.reiniciar();
-      hilo.resolverWhile(this.condicion, valor, this.max);
-      this.resuelto = true;
-    }
-  }
-
-  esInstruccionConBloque() { return true; }
-  toString() { return `while (${this.condicion.toString()}) { ... }`; }
 }
 
 export class Else extends Instruccion {
@@ -390,13 +294,107 @@ export class FinDeBloque extends Instruccion {
   toString() { return `}`; }
 }
 
-export class For extends Instruccion {
-  constructor(init, condicion, incremento, max) {
+// ─── Ciclos ───────────────────────────────────────────────────────────────────
+
+// Cabecera común de while, for, repeat y for-each. El cuerpo se ejecuta en la
+// misma cola del hilo que el resto del programa (igual que el de una función):
+// al entrar, la cabecera saca su cuerpo de la cola ([...instrucciones,
+// FinDeBloque], tal como lo arma el parser) y en cada vuelta lo vuelve a
+// encolar seguido de un FinDeVuelta, que pone la cabecera de nuevo al frente
+// para decidir si hay otra vuelta. Así los if/else y los ciclos anidados
+// dentro del cuerpo funcionan igual que fuera de un ciclo.
+class CabeceraCiclo extends Instruccion {
+  constructor(max) {
     super();
+    this.max = max;
+    this.cuerpo = null; // null hasta entrar al ciclo
+    this.finDeVuelta = new FinDeVuelta(this);
+  }
+
+  // Desde cero (nueva llamada a la función, nueva vuelta de un ciclo externo):
+  // la próxima vez que se ejecute vuelve a entrar al ciclo.
+  reiniciar() {
+    super.reiniciar();
+    this.cuerpo = null;
+  }
+
+  // Llamado por FinDeVuelta: la cabecera se vuelve a ejecutar para decidir otra vuelta.
+  prepararOtraVuelta() {
+    this.resuelto = false;
+  }
+
+  entrar(hilo) {
+    this.cuerpo = hilo.instruccionesHastaElFinalDeBloque();
+    this.vueltasRestantes = Number(this.max); // negativo = sin límite
+  }
+
+  // Encola una vuelta del cuerpo. Devuelve false si se alcanzó el límite de vueltas.
+  darVuelta(hilo) {
+    if (this.vueltasRestantes === 0) {
+      hilo.resolverMaximoCiclos();
+      return false;
+    }
+    this.vueltasRestantes--;
+    this.cuerpo.forEach(i => i.reiniciar());
+    this.finDeVuelta.reiniciar();
+    hilo.bloque.unshift(...this.cuerpo, this.finDeVuelta);
+    return true;
+  }
+
+  esInstruccionConBloque() { return true; }
+}
+
+// Cierra cada vuelta del cuerpo de un ciclo: le devuelve el control a la cabecera.
+class FinDeVuelta extends Instruccion {
+  constructor(cabecera) {
+    super();
+    this.cabecera = cabecera;
+  }
+
+  resolver(hilo) {
+    this.cabecera.prepararOtraVuelta();
+    hilo.bloque.unshift(this.cabecera);
+    this.resuelto = true;
+  }
+
+  toString() { return `}`; }
+}
+
+export class While extends CabeceraCiclo {
+  constructor(condicion, max) {
+    super(max);
+    this.condicion = condicion;
+  }
+
+  reiniciar() {
+    super.reiniciar();
+    this.condicion.reiniciar();
+  }
+
+  prepararOtraVuelta() {
+    super.prepararOtraVuelta();
+    this.condicion.reiniciar();
+  }
+
+  resolver(hilo) {
+    if (!this.condicion.estaResuelto()) {
+      this.condicion.resolver(hilo);
+      return;
+    }
+    if (!this.cuerpo) this.entrar(hilo);
+    if (this.condicion.resolverPuro()) this.darVuelta(hilo);
+    this.resuelto = true;
+  }
+
+  toString() { return `while (${this.condicion.toString()}) { ... }`; }
+}
+
+export class For extends CabeceraCiclo {
+  constructor(init, condicion, incremento, max) {
+    super(max);
     this.init = init;
     this.condicion = condicion;
     this.incremento = incremento;
-    this.max = max;
   }
 
   reiniciar() {
@@ -406,29 +404,38 @@ export class For extends Instruccion {
     this.incremento.reiniciar();
   }
 
+  // El init corre una sola vez, al entrar; en cada vuelta solo se re-evalúa la condición
+  prepararOtraVuelta() {
+    super.prepararOtraVuelta();
+    this.condicion.reiniciar();
+  }
+
   resolver(hilo) {
     if (!this.init.estaResuelto()) {
       this.init.resolver(hilo);
-    } else if (!this.condicion.estaResuelto()) {
-      this.condicion.resolver(hilo);
-    } else {
-      const valor = this.condicion.resolverPuro();
-      this.condicion.reiniciar();
-      hilo.resolverFor(this.condicion, this.incremento, valor, this.max);
-      this.resuelto = true;
+      return;
     }
+    if (!this.condicion.estaResuelto()) {
+      this.condicion.resolver(hilo);
+      return;
+    }
+    if (!this.cuerpo) {
+      this.entrar(hilo);
+      // El incremento corre al final de cada vuelta, antes del } que cierra el cuerpo
+      this.cuerpo.splice(this.cuerpo.length - 1, 0, this.incremento);
+    }
+    if (this.condicion.resolverPuro()) this.darVuelta(hilo);
+    this.resuelto = true;
   }
 
-  esInstruccionConBloque() { return true; }
   toString() { return `for(...) { ... }`; }
 }
 
-export class ForEach extends Instruccion {
+export class ForEach extends CabeceraCiclo {
   constructor(nombreVar, listaExpr, max) {
-    super();
+    super(max);
     this.nombreVar = nombreVar;
     this.listaExpr = listaExpr;
-    this.max = max;
   }
 
   reiniciar() {
@@ -439,139 +446,47 @@ export class ForEach extends Instruccion {
   resolver(hilo) {
     if (!this.listaExpr.estaResuelto()) {
       this.listaExpr.resolver(hilo);
-    } else {
-      const lista = this.listaExpr.resolverPuro();
-      hilo.resolverForEach(this.nombreVar, lista, this.max);
-      this.resuelto = true;
+      return;
     }
+    if (!this.cuerpo) {
+      this.entrar(hilo);
+      this.lista = this.listaExpr.resolverPuro();
+      this.indice = 0;
+    }
+    if (this.indice < this.lista.length && this.darVuelta(hilo)) {
+      hilo.escribirLocal(this.nombreVar, this.lista[this.indice]);
+      this.indice++;
+    }
+    this.resuelto = true;
   }
 
-  esInstruccionConBloque() { return true; }
   toString() { return `for(${this.nombreVar} : ${this.listaExpr}) { ... }`; }
 }
 
-export class CicloForEach extends Instruccion {
-  constructor(nombreVar, lista, bloque, maximo) {
-    super();
-    this.nombreVar = nombreVar;
-    this.lista = lista;
-    this.bloque = new ListaCircular(bloque);
-    this.indice = 0;
-    this.maximo = maximo;
-    this.varEstablecida = false;
-  }
-
-  reiniciar() {
-    super.reiniciar();
-    this.indice++;
-    this.maximo--;
-    this.bloque.reiniciarTodos();
-    this.varEstablecida = false;
-  }
-
-  resolver(hilo) {
-    // Primero el fin natural: recorrer exactamente `maximo` elementos no es cortar por límite
-    if (this.indice >= this.lista.length) {
-      this.resuelto = true;
-      return;
-    }
-    if (this.maximo === 0) {
-      this.resuelto = true;
-      hilo.resolverMaximoCiclos();
-      return;
-    }
-
-    if (!this.varEstablecida) {
-      hilo.escribirLocal(this.nombreVar, this.lista[this.indice]);
-      this.varEstablecida = true;
-      return;
-    }
-
-    const siguiente = this.bloque.siguienteElemento();
-
-    if (siguiente.estaResuelto()) {
-      this.bloque.pasarElemento();
-      const proxima = this.bloque.siguienteElemento();
-      if (proxima.estaResuelto()) {
-        this.reiniciar();
-      }
-    } else {
-      hilo.pushContexto(siguiente);
-      siguiente.resolver(hilo);
-      hilo.popContexto();
-    }
-  }
-
-  toString() { return `for(${this.nombreVar} : [${this.indice}/${this.lista.length}]) { ... }`; }
-}
-
-// Bloque interno del repeat: recibe el conteo ya evaluado y va decrementando
-export class CicloRepeat extends Instruccion {
-  constructor(bloque, maximo) {
-    super();
-    this.bloque = new ListaCircular(bloque);
-    this.contador = 0;
-    this.maximo = maximo;
-  }
-
-  iniciar(n) { this.contador = n; }
-  terminado() { this.resuelto = true; }
-
-  reiniciar() {
-    super.reiniciar();
-    this.contador--;
-    this.maximo--;
-    this.bloque.reiniciarTodos();
-  }
-
-  resolver(hilo) {
-    // Primero el fin natural: repeat(n) con n igual al límite no es cortar por límite
-    if (this.contador <= 0) {
-      this.resuelto = true;
-      return;
-    }
-    if (this.maximo === 0) {
-      this.resuelto = true;
-      hilo.resolverMaximoCiclos();
-      return;
-    }
-
-    const siguiente = this.bloque.siguienteElemento();
-
-    if (siguiente.estaResuelto()) {
-      this.bloque.pasarElemento();
-      const proxima = this.bloque.siguienteElemento();
-      if (proxima.estaResuelto()) {
-        this.reiniciar();
-      }
-    } else {
-      hilo.pushContexto(siguiente);
-      siguiente.resolver(hilo);
-      hilo.popContexto();
-    }
-  }
-
-  toString() { return `repeat(${this.contador}) { ... }`; }
-}
-
-export class Repeat extends Instruccion {
+export class Repeat extends CabeceraCiclo {
   constructor(cantidadExpr, max) {
-    super();
+    super(max);
     this.cantidadExpr = cantidadExpr;
-    this.max = max;
+  }
+
+  reiniciar() {
+    super.reiniciar();
+    this.cantidadExpr.reiniciar();
   }
 
   resolver(hilo) {
     if (!this.cantidadExpr.estaResuelto()) {
       this.cantidadExpr.resolver(hilo);
-    } else {
-      const n = this.cantidadExpr.resolverPuro();
-      hilo.resolverRepeat(n, this.max);
-      this.resuelto = true;
+      return;
     }
+    if (!this.cuerpo) {
+      this.entrar(hilo);
+      this.pendientes = this.cantidadExpr.resolverPuro();
+    }
+    if (this.pendientes > 0 && this.darVuelta(hilo)) this.pendientes--;
+    this.resuelto = true;
   }
 
-  esInstruccionConBloque() { return true; }
   toString() { return `repeat(${this.cantidadExpr.toString()}) { ... }`; }
 }
 
@@ -1191,7 +1106,7 @@ export class Wait extends Instruccion {
     instMonitor.lock = null;
     // Despertar a un thread que esperaba el lock (si hay)
     if (instMonitor.colaLock.length > 0) {
-      instMonitor.colaLock.sort(() => Math.random() - 0.5);
+      instMonitor.colaLock.sort(() => hilo.estadoGlobal.azar() - 0.5);
       const { hilo: sig, instruccion } = instMonitor.colaLock.shift();
       instMonitor.lock = sig;
       sig.despertarEnMonitor(instruccion);

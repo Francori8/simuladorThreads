@@ -1,26 +1,22 @@
 import { ErrorSimulador } from "./errores.js";
+import { azarDeterminista } from "./azar.js";
 
 export default class EstadoGlobal {
   constructor(threads) {
     this.probabilidad = 0;
     this.estados = [];
     this.threads = threads;
+    this.azar = Math.random; // todo sorteo de la ejecución pasa por acá (ver usarReglasDeterministas)
   }
 
   informar(estado) {
     this.estados.push(estado);
   }
+  // La traza como datos planos. El HTML lo arma la UI (traza.js), que es la que
+  // sabe escapar: instrucciones, valores y nombres de thread vienen del programa
+  // del usuario, que puede llegar desde un link compartido.
   mostrarTraza() {
-    return this.estados.map(
-      (value) => `<div class="elementoTraza">
-                    <h3 class="thread">${value.threadLabel()} </h3>
-                    <div class="contenedorTraza">
-                        <p class="texto">${value.getInstruccion() ?? ""}</p>
-                        <p class="operacion">${value.estiloDeOperacion()}</p>
-                        <p class="accion">${value.desarrollo()}</p>
-                    </div>
-            </div>`
-    );
+    return this.estados.map(e => e.serializar());
   }
 
   // Historial de valores de cada variable global a lo largo de la ejecución,
@@ -54,6 +50,15 @@ export default class EstadoGlobal {
     this.modoManual = val;
   }
 
+  // Reglas del Explorador, y de la reproducción de uno de sus caminos en Paso
+  // a paso: el scheduler no sortea (se fuerza un thread o se toma el primero
+  // preparado) y lo que igual sortea —la pelea por el lock de un monitor— usa
+  // un azar con semilla fija. Misma secuencia forzada ⇒ misma ejecución.
+  usarReglasDeterministas() {
+    this.setModoManual(true);
+    this.azar = azarDeterminista();
+  }
+
   informarDeadlock() {
     const bloqueados = this.threads
       .filter(th => th.estaBloqueado())
@@ -63,7 +68,7 @@ export default class EstadoGlobal {
   }
 
   sortearSuerte() {
-    this.threads.sort(() => Math.random() - this.probabilidad);
+    this.threads.sort(() => this.azar() - this.probabilidad);
   }
 
   // Ejecución completa: el mismo bucle que resolverGen, consumido de corrido.

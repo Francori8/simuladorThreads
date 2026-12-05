@@ -15,6 +15,8 @@ let velocidad    = 300;
 let timeoutId    = null;
 let numeroPaso   = 0;
 let threadIdElegido = null; // para modo manual: el thread que eligió el usuario
+let secuenciaForzada = null; // camino de Verificar a reproducir: un thread id por cada next() del generador
+let indiceSecuencia  = 0;
 
 self.onmessage = ({ data }) => {
   switch (data.cmd) {
@@ -32,7 +34,7 @@ self.onmessage = ({ data }) => {
   }
 };
 
-function iniciar({ codigo, limiteRepeticiones, probabilidad }) {
+function iniciar({ codigo, limiteRepeticiones, probabilidad, secuencia = null }) {
   consolaVirtual = { lines: [], log(msg) { this.lines.push(msg); } };
   mem = new Memoria();
 
@@ -40,7 +42,14 @@ function iniciar({ codigo, limiteRepeticiones, probabilidad }) {
     const threads = parsear(codigo, mem, consolaVirtual, limiteRepeticiones);
     estadoGlobal = new EstadoGlobal(threads);
     estadoGlobal.setProbabilidad(probabilidad);
+    secuenciaForzada = secuencia;
+    indiceSecuencia = 0;
+    // Reproducir un camino de Verificar: mismas reglas que Explorador.ejecutarSecuencia
+    if (secuenciaForzada) estadoGlobal.usarReglasDeterministas();
     generador = estadoGlobal.resolverGen();
+    // Hasta la primera pausa, sin ejecutar nada (igual que Explorador.ejecutarSecuencia):
+    // así cada "siguiente" da un paso real y la secuencia queda alineada.
+    generador.next();
     numeroPaso = 0;
     modoActual = "pausado";
 
@@ -57,9 +66,14 @@ function iniciar({ codigo, limiteRepeticiones, probabilidad }) {
 
 function siguiente() {
   if (!generador || modoActual === "terminado") return;
+  const estadosAntes = estadoGlobal.estados.length;
   try {
-    if (threadIdElegido !== null) estadoGlobal.threadIdForzado = threadIdElegido;
-    const estadosAntes = estadoGlobal.estados.length;
+    if (threadIdElegido !== null) {
+      estadoGlobal.threadIdForzado = threadIdElegido;
+    } else if (secuenciaForzada && indiceSecuencia < secuenciaForzada.length) {
+      // Igual que Explorador.ejecutarSecuencia: un id de la secuencia por cada next()
+      estadoGlobal.threadIdForzado = secuenciaForzada[indiceSecuencia++];
+    }
     const result = generador.next();
 
     const estadosNuevos = estadoGlobal.estados.length - estadosAntes;
@@ -74,7 +88,7 @@ function siguiente() {
       self.postMessage({
         tipo:        "paso",
         numeroPaso,
-        paso:        serializarEstado(estado),
+        paso:        estado.serializar(),
         // Solo mandar snapshot actualizado en el último para no saturar
         threads:     esUltimo ? snapshotThreads() : null,
         variables:   esUltimo ? mem.mostrarMemoria() : null,
@@ -103,11 +117,16 @@ function siguiente() {
     }
   } catch (e) {
     modoActual = "terminado";
-    const ultimoEstado = estadoGlobal?.estados?.at(-1);
+    // Los pasos que alcanzaron a registrarse antes del error (los ya mostrados
+    // no se repiten) y después el estado final de threads/variables/consola
+    for (const estado of estadoGlobal.estados.slice(estadosAntes)) {
+      numeroPaso++;
+      self.postMessage({ tipo: "paso", numeroPaso, paso: estado.serializar(), threads: null, variables: null, consolaLines: null });
+    }
     self.postMessage({
       tipo:        "paso",
       numeroPaso,
-      paso:        ultimoEstado ? serializarEstado(ultimoEstado) : null,
+      paso:        null,
       threads:     snapshotThreads(),
       variables:   mem?.mostrarMemoria() ?? [],
       consolaLines: [...(consolaVirtual?.lines ?? [])],
@@ -132,19 +151,21 @@ function emitirEsperando() {
 
 function activarAuto(idx) {
   modoActual = "auto";
-  if (estadoGlobal) estadoGlobal.setModoManual(false);
+  // Reproduciendo un camino, el scheduler no sortea: sigue la secuencia (y después, el primero preparado)
+  if (estadoGlobal) estadoGlobal.setModoManual(secuenciaForzada !== null);
   velocidad = VELOCIDADES[idx] ?? 300;
   scheduleProximo();
 }
 
 function pausar() {
   modoActual = "pausado";
-  if (estadoGlobal) estadoGlobal.setModoManual(false);
+  if (estadoGlobal) estadoGlobal.setModoManual(secuenciaForzada !== null);
   clearTimeout(timeoutId);
 }
 
 function activarModoManual() {
   clearTimeout(timeoutId);
+  secuenciaForzada = null; // el usuario toma el control: se deja de reproducir el camino
   modoActual = "manual";
   if (estadoGlobal) estadoGlobal.setModoManual(true);
   emitirEsperando();
@@ -192,16 +213,6 @@ function estadoThread(th) {
   if (th.estaBloqueado())  return "bloqueado";
   if (th.estaDurmiendo())  return "durmiendo";
   return "terminado";
-}
-
-function serializarEstado(e) {
-  return {
-    threadLabel: e.threadLabel(),
-    operacion:   e.estiloDeOperacion(),
-    desarrollo:  e.desarrollo(),
-    instruccion: e.getInstruccion(),
-    threadId:    e.threadId(),
-  };
 }
 
 function serializarError(e) {

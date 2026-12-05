@@ -395,6 +395,161 @@ test("Thread anidado dentro de Thread(N) lanza hijos que ejecutan su bloque", ()
   assert.equal(sim.mem.verValor("n"), 2);
 });
 
+test("if/else con condición verdadera no se saltea las instrucciones que siguen al else", () => {
+  const { consola } = correr(`
+    Thread(1){
+      if (true) {
+        print('si')
+      } else {
+        print('no')
+      }
+      print('a')
+      print('b')
+      print('c')
+    }
+  `);
+  assert.deepEqual(consola, ["si", "a", "b", "c"]);
+});
+
+test("if/else anidado dentro de otro if/else toma las ramas correctas", () => {
+  const { consola } = correr(`
+    Thread(1){
+      if (true) {
+        if (false) {
+          print('x')
+        } else {
+          print('y')
+        }
+        print('z')
+      } else {
+        print('w')
+      }
+      print('fin')
+    }
+  `);
+  assert.deepEqual(consola, ["y", "z", "fin"]);
+});
+
+test("if/else dentro de un ciclo elige la rama según la condición en cada vuelta", () => {
+  const { sim, consola } = correr(`
+    global Int n = 0
+    Thread(1){
+      repeat(3) {
+        if (n == 1) {
+          print('uno')
+        } else {
+          print('otro')
+        }
+        n = n + 1
+      }
+    }
+  `);
+  assert.deepEqual(consola, ["otro", "uno", "otro"]);
+  assert.equal(sim.mem.verValor("n"), 3);
+});
+
+test("un while anidado evalúa su condición antes de cada vuelta (no es un do-while)", () => {
+  const { sim } = correr(`
+    global Int n = 0
+    global Int m = 0
+    Thread(1){
+      repeat(2) {
+        while (false) {
+          n = n + 1
+        }
+      }
+      repeat(3) {
+        while (m < 2) {
+          m = m + 1
+        }
+      }
+    }
+  `);
+  assert.equal(sim.mem.verValor("n"), 0);
+  assert.equal(sim.mem.verValor("m"), 2);
+});
+
+test("el límite de vueltas de un ciclo anidado se cuenta en cada entrada, no acumulado", () => {
+  const { sim } = correr(`
+    global Int n = 0
+    Thread(1){
+      repeat(3) {
+        local Int k = 0
+        while (k < 4) {
+          k = k + 1
+          n = n + 1
+        }
+      }
+    }
+  `, { limiteRepeticiones: 5 });
+  assert.equal(sim.mem.verValor("n"), 12);
+  assert.equal(sim.finalizacion(), "exitosa");
+});
+
+test("repeat y for anidados dentro de otros ciclos", () => {
+  const { sim } = correr(`
+    global Int a = 0
+    global Int b = 0
+    global Int m = 0
+    Thread(1){
+      while (m < 2) {
+        repeat(3) {
+          a = a + 1
+        }
+        m = m + 1
+      }
+      repeat(2) {
+        for (local Int i = 0; i < 3; i = i + 1) {
+          b = b + 1
+        }
+      }
+    }
+  `);
+  assert.equal(sim.mem.verValor("a"), 6);
+  assert.equal(sim.mem.verValor("b"), 6);
+});
+
+test("una función con if y repeat se comporta igual en cada llamada", () => {
+  const { consola } = correr(`
+    function f(Int x) {
+      if (x % 2 == 0) {
+        print('par')
+      } else {
+        print('impar')
+      }
+      repeat(x) {
+        print(x)
+      }
+    }
+    Thread(1){
+      f(1)
+      f(2)
+      f(3)
+    }
+  `);
+  assert.deepEqual(consola, ["impar", 1, "par", 2, 2, "impar", 3, 3, 3]);
+});
+
+test("la traza son datos planos (strings), no HTML armado por el motor", () => {
+  // El HTML lo arma la UI con textContent (traza.js); si el motor devolviera
+  // HTML, un print con etiquetas llegaría a innerHTML (XSS vía link compartido).
+  const { sim } = correr(`
+    Thread(1, '<b>T</b>'){
+      print("<img src=x onerror=alert(1)>")
+    }
+  `);
+  const traza = sim.traza();
+  assert.ok(traza.length > 0);
+  for (const paso of traza) {
+    for (const campo of ["threadLabel", "instruccion", "operacion", "desarrollo"]) {
+      assert.equal(typeof paso[campo], "string", `${campo} debería ser string`);
+    }
+  }
+  const impresion = traza.find(p => p.operacion === "Imprimir");
+  assert.equal(impresion.desarrollo, "<img src=x onerror=alert(1)>");
+  assert.equal(impresion.threadLabel, "TH 0 : <b>T</b>");
+});
+
 // Monitor con dos variables de condición explícitas, usado por los tests de abajo.
 const MONITOR_DOS_CONDICIONES = (notificacion) => `
   monitor M {

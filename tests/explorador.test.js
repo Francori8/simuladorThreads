@@ -138,6 +138,56 @@ test("explorar() encuentra deadlock en semáforos cruzados sin abortar el resto 
   assert.ok(r.caminosExplorados > r.deadlocks.length, "debe haber explorado también caminos sin deadlock");
 });
 
+test("la secuencia de cada deadlock encontrado lo reproduce exactamente", () => {
+  // Es lo que usa "Ver en Paso a paso" desde Verificar.
+  const codigo = `
+    global Semaphore a = new Semaphore(1)
+    global Semaphore b = new Semaphore(1)
+    Thread(1, 'T1'){
+      a.acquire()
+      b.acquire()
+      a.release()
+      b.release()
+    }
+    Thread(1, 'T2'){
+      b.acquire()
+      a.acquire()
+      b.release()
+      a.release()
+    }
+  `;
+  const exp = new Explorador(codigo);
+  const r = exp.explorar();
+  assert.ok(r.deadlocks.length > 0);
+  for (const { secuencia, mensaje } of r.deadlocks) {
+    assert.equal(exp.ejecutarSecuencia(secuencia).deadlock, mensaje);
+  }
+});
+
+test("ejecutarSecuencia es determinista también con monitores (la pelea por el lock usa azar con semilla)", () => {
+  const codigo = `
+    monitor M {
+      local Int x = 0
+      function f() {
+        x = x + 1
+      }
+    }
+    global M m = new M()
+    Thread(3){
+      m.f()
+      print(getId())
+    }
+  `;
+  const exp = new Explorador(codigo);
+  // TH0 toma el lock y TH1 y TH2 quedan esperándolo: cuando TH0 lo suelta, se sortea quién entra.
+  const secuencia = [0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2];
+  const trazaDe = (r) => r.estadoGlobal.estados.map(e => `${e.threadId()} ${e.estiloDeOperacion()}`).join("\n");
+  const primera = trazaDe(exp.ejecutarSecuencia(secuencia));
+  for (let i = 0; i < 20; i++) {
+    assert.equal(trazaDe(exp.ejecutarSecuencia(secuencia)), primera);
+  }
+});
+
 test("explorar() no reporta deadlocks falsos cuando el orden evita la espera circular", () => {
   // Ambos threads toman los semáforos en el mismo orden (a, luego b) —
   // rompe la espera circular, nunca debería haber deadlock en ningún camino.

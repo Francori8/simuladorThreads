@@ -33,7 +33,7 @@ export default class Explorador {
     const consolaVirtual = { lines: [], log(msg) { this.lines.push(msg); } };
     const threads = parsear(this.codigo, mem, consolaVirtual, this.limiteRepeticiones);
     const estadoGlobal = new EstadoGlobal(threads);
-    estadoGlobal.setModoManual(true); // no sortear: siempre se fuerza o se toma el primero preparado
+    estadoGlobal.usarReglasDeterministas(); // no sortear: siempre se fuerza o se toma el primero preparado
 
     const generador = estadoGlobal.resolverGen();
     let indice = 0;
@@ -80,7 +80,7 @@ export default class Explorador {
     const consolaVirtual = { lines: [], log(msg) { this.lines.push(msg); } };
     const threads = parsear(this.codigo, mem, consolaVirtual, this.limiteRepeticiones);
     const estadoGlobal = new EstadoGlobal(threads);
-    estadoGlobal.setModoManual(true);
+    estadoGlobal.usarReglasDeterministas();
 
     const generador = estadoGlobal.resolverGen();
     let result = generador.next();

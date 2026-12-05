@@ -1,4 +1,4 @@
-import { Ciclo, CicloRepeat, CicloForEach, While, EntradaMonitor } from "./instrucciones.js";
+import { EntradaMonitor } from "./instrucciones.js";
 import Memoria from "./memoria.js";
 import { Semaphore } from "./semaforo.js";
 import { ErrorSimulador } from "./errores.js";
@@ -23,7 +23,6 @@ export default class Hilo {
     this.bloqueado = false;
     this._pasosSleep = 0;
     this.estadoGlobal = null;
-    this._contexto = [];
     this._callStack = []; // frames de funciones: { bloque, proximaInstruccion, memoriaLocal, llamada }
     this.funciones = funciones; // tabla nombre -> { params, instrucciones }
     this.clases    = clases;   // tabla nombre -> Clase (instancias frescas por hilo)
@@ -258,13 +257,9 @@ export default class Hilo {
     }
   }
 
-  pushContexto(instruccion) { this._contexto.push(instruccion); }
-  popContexto() { this._contexto.pop(); }
-
   informar(tipo, detalle, meta = null) {
-    const ctx = this._contexto.length > 0 ? this._contexto.at(-1) : this.proximaInstruccion;
     this.estadoGlobal.informar(
-      new Estado(this.id, this.nombre, tipo, detalle, ctx?.toString() || "", meta)
+      new Estado(this.id, this.nombre, tipo, detalle, this.proximaInstruccion?.toString() || "", meta)
     );
   }
 
@@ -285,72 +280,6 @@ export default class Hilo {
     } else {
       this.irHastaElElseSiExiste();
     }
-  }
-
-  resolverWhile(condicion, valor, maximo) {
-    if (valor) {
-      const cuerpo = this.prepararCuerpo(this.instruccionesHastaElFinalDeBloque(), maximo);
-      this.bloque.unshift(new Ciclo(condicion, cuerpo, maximo));
-    } else {
-      this.borrarHastaFinDeBloqueDesde(0);
-    }
-  }
-
-  resolverRepeat(n, maximo) {
-    if (n > 0) {
-      const cuerpo = this.prepararCuerpo(this.instruccionesHastaElFinalDeBloque(), maximo);
-      const ciclo = new CicloRepeat(cuerpo, maximo);
-      ciclo.iniciar(n);
-      this.bloque.unshift(ciclo);
-    } else {
-      this.borrarHastaFinDeBloqueDesde(0);
-    }
-  }
-
-  resolverFor(condicion, incremento, valor, maximo) {
-    if (valor) {
-      const cuerpo = this.instruccionesHastaElFinalDeBloque();
-      cuerpo.splice(cuerpo.length - 1, 0, incremento);
-      const cuerpoPreparado = this.prepararCuerpo(cuerpo, maximo);
-      this.bloque.unshift(new Ciclo(condicion, cuerpoPreparado, maximo));
-    } else {
-      this.borrarHastaFinDeBloqueDesde(0);
-    }
-  }
-
-  resolverForEach(nombreVar, lista, maximo) {
-    if (lista.length > 0) {
-      const cuerpo = this.prepararCuerpo(this.instruccionesHastaElFinalDeBloque(), maximo);
-      const ciclo = new CicloForEach(nombreVar, lista, cuerpo, maximo);
-      this.bloque.unshift(ciclo);
-    } else {
-      this.borrarHastaFinDeBloqueDesde(0);
-    }
-  }
-
-  // Convierte While anidados en Ciclo antes de armar el ListaCircular,
-  // ya que dentro de un Ciclo no se puede usar hilo.bloque para buscar el cuerpo.
-  prepararCuerpo(bloque, maximo) {
-    const resultado = [];
-    let i = 0;
-    while (i < bloque.length) {
-      const instr = bloque[i];
-      if (instr instanceof While) {
-        let depth = 1, j = i + 1;
-        while (depth > 0 && j < bloque.length) {
-          if (bloque[j].esInstruccionConBloque()) depth++;
-          if (bloque[j].esElse() || bloque[j].esFinDeBloque()) depth--;
-          j++;
-        }
-        const cuerpoInterno = this.prepararCuerpo(bloque.slice(i + 1, j), maximo);
-        resultado.push(new Ciclo(instr.condicion, cuerpoInterno, maximo));
-        i = j;
-      } else {
-        resultado.push(instr);
-        i++;
-      }
-    }
-    return resultado;
   }
 
   getId() { return this.id; }
@@ -417,14 +346,6 @@ export default class Hilo {
     this.memoriaLocal.agregarVariable(nombre, valor);
   }
 
-  resolverSeguirCiclo(valor, ciclo) {
-    if (valor) {
-      ciclo.reiniciar();
-    } else {
-      ciclo.terminado();
-    }
-  }
-
   resolverMaximoCiclos() {
     this.estadoGlobal.informarEstadoFinalizacionPorMaximoCiclos();
   }
@@ -446,7 +367,7 @@ export default class Hilo {
 
     // Reiniciar instrucciones antes de ejecutar — el mismo hilo puede llamar
     // la función varias veces y las instrucciones quedan resuelto=true de la vez anterior
-    instruccionesTemplate.forEach(i => i.reiniciarParaLlamada ? i.reiniciarParaLlamada() : i.reiniciar());
+    instruccionesTemplate.forEach(i => i.reiniciar());
     const cuerpo = [...instruccionesTemplate];
 
     if (cuerpo.length === 0) {
@@ -473,7 +394,7 @@ export default class Hilo {
     params.forEach((p, i) => nuevoFrame.agregarVariable(p, valores[i] ?? null));
 
     // Reiniciar instrucciones antes de ejecutar
-    instruccionesTemplate.forEach(i => i.reiniciarParaLlamada ? i.reiniciarParaLlamada() : i.reiniciar());
+    instruccionesTemplate.forEach(i => i.reiniciar());
     const cuerpo = [...instruccionesTemplate];
 
     if (cuerpo.length === 0) {
@@ -502,7 +423,7 @@ export default class Hilo {
     const nuevoFrame = new Memoria();
     params.forEach((p, i) => nuevoFrame.agregarVariable(p, valores[i] ?? null));
 
-    instruccionesTemplate.forEach(i => i.reiniciarParaLlamada ? i.reiniciarParaLlamada() : i.reiniciar());
+    instruccionesTemplate.forEach(i => i.reiniciar());
 
     // EntradaMonitor toma el lock (o bloquea si está ocupado).
     // El lock se libera siempre en retornarFuncion() al detectar frame.instanciaMonitor.
@@ -543,12 +464,15 @@ export default class Hilo {
     }
   }
 
+  // Índice siguiente al } que cierra el bloque en el que se está parado,
+  // buscando desde `indice`. Cada instrucción con bloque (if, else, ciclos)
+  // abre uno y cada FinDeBloque cierra uno: el if y el else tienen cada uno su propio }.
   indiceDelBloqueQueCierraActual(indice) {
     let i = indice;
     let cantBloques = 1;
     while (cantBloques > 0) {
       if (this.bloque[i].esInstruccionConBloque()) cantBloques++;
-      if (this.bloque[i].esElse() || this.bloque[i].esFinDeBloque()) cantBloques--;
+      if (this.bloque[i].esFinDeBloque()) cantBloques--;
       i++;
     }
     return i;
@@ -558,8 +482,9 @@ export default class Hilo {
     return this.bloque.splice(0, this.indiceDelBloqueQueCierraActual(0));
   }
 
+  // Borra la instrucción con bloque que está en `indice` (ej. un else), su cuerpo y su }.
   borrarHastaFinDeBloqueDesde(indice) {
-    this.bloque.splice(indice, this.indiceDelBloqueQueCierraActual(indice));
+    this.bloque.splice(indice, this.indiceDelBloqueQueCierraActual(indice + 1) - indice);
   }
 
   irHastaElElseSiExiste() {
@@ -597,4 +522,17 @@ class Estado {
   desarrollo() { return this.texto; }
   getInstruccion() { return this.instruccion; }
   getMeta() { return this.meta; }
+
+  // Versión plana (clonable por postMessage) para la UI. Todo como string:
+  // `texto` puede ser un objeto (ej. print de un canal) y la UI lo muestra
+  // con textContent (ver traza.js).
+  serializar() {
+    return {
+      threadId:    this.thread,
+      threadLabel: this.threadLabel(),
+      instruccion: String(this.instruccion ?? ""),
+      operacion:   String(this.operacion),
+      desarrollo:  String(this.texto),
+    };
+  }
 }

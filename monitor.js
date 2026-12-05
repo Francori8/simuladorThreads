@@ -150,7 +150,7 @@ export class InstanciaMonitor {
     hilo.informar("MonitorSale", `${this.nombreMonitor} — lock liberado`);
     this.lock = null;
     if (this.colaLock.length > 0) {
-      this.colaLock.sort(() => Math.random() - 0.5);
+      this.colaLock.sort(() => hilo.estadoGlobal.azar() - 0.5);
       const { hilo: siguiente, instruccion } = this.colaLock.shift();
       this.lock = siguiente;
       this.profundidad = 1;

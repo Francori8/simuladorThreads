@@ -1,19 +1,18 @@
+import { iniciarModoStepByStep } from "./pasoapaso.js";
+
 const $ = (id) => document.getElementById(id);
 
-let worker = null;
+const MAX_CAMINOS_A_REPRODUCIR = 3;
 
-// Escapa HTML — mismo criterio que el resto de la UI (ver script.js).
-function escaparHtml(texto) {
-  const div = document.createElement("div");
-  div.textContent = texto;
-  return div.innerHTML;
-}
+let worker = null;
+let verificado = null; // { codigo, limiteRepeticiones } — lo que se verificó, aunque el editor cambie después
 
 export function iniciarVerificacion(codigo, limiteRepeticiones) {
   if (worker) {
     worker.terminate();
     worker = null;
   }
+  verificado = { codigo, limiteRepeticiones };
 
   const panel = $("panel-verificar");
   panel.hidden = false;
@@ -73,22 +72,22 @@ function renderResultado(panel, data) {
   const huboDeadlock = deadlocks.length > 0;
   const huboVariacion = Object.values(valoresPorVariable).some(vals => vals.length > 1);
 
-  const lineas = [];
-  lineas.push(
+  const resumen = [];
+  resumen.push(
     `${caminosExplorados.toLocaleString("es")} camino${caminosExplorados === 1 ? "" : "s"} explorado${caminosExplorados === 1 ? "" : "s"}` +
     (truncado ? " (exploración parcial — se alcanzó el límite, no es una garantía exhaustiva)" : " (exploración completa)")
   );
 
   if (huboDeadlock) {
-    lineas.push(`❌ Deadlock encontrado en ${deadlocks.length} de ${caminosExplorados} camino${caminosExplorados === 1 ? "" : "s"}.`);
+    resumen.push(`❌ Deadlock encontrado en ${deadlocks.length} de ${caminosExplorados} camino${caminosExplorados === 1 ? "" : "s"}.`);
   } else {
-    lineas.push("✅ Sin deadlock en los caminos explorados.");
+    resumen.push("✅ Sin deadlock en los caminos explorados.");
   }
 
+  const valores = [];
   const nombresVars = Object.keys(valoresPorVariable).sort();
   if (nombresVars.length > 0) {
-    lineas.push("");
-    lineas.push("Valores finales por variable global:");
+    valores.push("Valores finales por variable global:");
     for (const nombre of nombresVars) {
       const entradas = valoresPorVariable[nombre];
       const total = entradas.reduce((acc, [, cant]) => acc + cant, 0);
@@ -96,14 +95,45 @@ function renderResultado(panel, data) {
         .map(([valor, cant]) => `${valor} (${Math.round((cant / total) * 100)}%)`)
         .join(", ");
       const marca = entradas.length > 1 ? "⚠️ " : "";
-      lineas.push(`  ${marca}${nombre}: ${detalle}`);
+      valores.push(`  ${marca}${nombre}: ${detalle}`);
     }
     if (huboVariacion) {
-      lineas.push("");
-      lineas.push("(% = proporción de entrelazados posibles, no la probabilidad real del scheduler — que está sesgado a cambiar de thread con menos frecuencia)");
+      valores.push("");
+      valores.push("(% = proporción de entrelazados posibles, no la probabilidad real del scheduler — que está sesgado a cambiar de thread con menos frecuencia)");
     }
   }
 
   panel.className = huboDeadlock ? "panel-error--error" : (huboVariacion ? "panel-error--aviso" : "panel-error--ok");
-  panel.innerHTML = lineas.map(escaparHtml).join("\n");
+  // Todo como texto (append de strings): el panel tiene white-space: pre-wrap
+  panel.replaceChildren(resumen.join("\n"));
+  if (huboDeadlock) {
+    panel.append(crearBotonesDeadlock(deadlocks));
+  } else if (valores.length > 0) {
+    panel.append("\n\n");
+  }
+  panel.append(valores.join("\n"));
+}
+
+// Un botón por camino que llevó a deadlock, los más cortos primero (son los
+// más fáciles de seguir). Abre Paso a paso forzando esa misma secuencia.
+function crearBotonesDeadlock(deadlocks) {
+  const contenedor = document.createElement("div");
+  contenedor.className = "verificar-caminos";
+  const caminos = [...deadlocks]
+    .sort((a, b) => a.secuencia.length - b.secuencia.length)
+    .slice(0, MAX_CAMINOS_A_REPRODUCIR);
+
+  caminos.forEach(({ secuencia }, i) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn-secundario";
+    btn.textContent = caminos.length === 1 ? "Ver en Paso a paso" : `Ver camino ${i + 1} en Paso a paso`;
+    btn.title = "Reproduce este entrelazado instrucción por instrucción hasta el deadlock";
+    btn.addEventListener("click", () => {
+      // La probabilidad no importa: al reproducir, el scheduler sigue la secuencia
+      iniciarModoStepByStep(verificado.codigo, verificado.limiteRepeticiones, 0, { secuencia });
+    });
+    contenedor.appendChild(btn);
+  });
+  return contenedor;
 }

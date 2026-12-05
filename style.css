@@ -289,6 +289,15 @@ main[hidden] {
   color: #6ee7a7;
 }
 
+/* Botones "Ver en Paso a paso" debajo de un deadlock encontrado por Verificar */
+.verificar-caminos {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0;
+  white-space: normal;
+}
+
 /* ── Visual ──────────────────────────────────────────────────────────── */
 
 #visual {
@@ -1018,11 +1027,16 @@ input[type="range"]::-webkit-slider-thumb {
 
 /* Mensaje final */
 
-.pap-mensaje-final {
+.pap-mensaje-final,
+#pap-reproduccion {
   font-size: 0.82rem;
   font-weight: 600;
   padding: 4px 12px;
   border-radius: 6px;
+}
+
+#pap-reproduccion[hidden] {
+  display: none;
 }
 
 .pap-mensaje-ok    { background: #1a2f1a; color: var(--color-verde); }

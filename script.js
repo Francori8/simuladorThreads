@@ -3,6 +3,7 @@ import { iniciarModoStepByStep, cerrarModoStepByStep } from "./pasoapaso.js";
 import { iniciarVerificacion, cancelarVerificacion } from "./verificar.js";
 import { iniciarTour } from "./tour.js";
 import { generarLinkCompartir, leerCodigoDesdeUrl } from "./compartir.js";
+import { renderTraza } from "./traza.js";
 
 const PASOS_TOUR = [
   {
@@ -263,13 +264,13 @@ function ejecutarYRenderizar({
     });
 
     if (!data.ok) {
-      elTraza.innerHTML = (data.traza ?? []).join("");
+      renderTraza(elTraza, data.traza ?? []);
       onError(data.error);
       return;
     }
 
     renderVariables(elVariables, data.variables ?? [], data.historialVariables ?? {});
-    elTraza.innerHTML = (data.traza ?? []).join("");
+    renderTraza(elTraza, data.traza ?? []);
     onFinOk(data);
   };
 
