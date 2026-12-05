@@ -100,35 +100,16 @@ export default class Hilo {
     }
   }
 
-  ejecutarSiguienteInstruccion() {
-    if (!this.proximaInstruccion.estaResuelto()) {
-      this.proximaInstruccion.resolver(this);
-    }
-    if (this.proximaInstruccion.estaResuelto()) {
-      if (this.bloque.length === 0) {
-        // Bloque vacío: si hay un frame pendiente es una función sin return explícito
-        if (this._callStack.length > 0) {
-          this.retornarFuncion(null);
-        } else {
-          this.preparado = false;
-          this.estadoGlobal.terminarHilosHijos(this);
-        }
-      } else {
-        this.proximaInstruccion = this.bloque.shift();
-      }
-    }
-    this.estadoGlobal.decidirQuienSigue();
-  }
-
-  // --- Versión generador para modo paso a paso ---
-
-  *ejecutarSiguienteInstruccionGen() {
+  // Da un micro-paso de este hilo. Quién sigue lo decide el bucle de
+  // EstadoGlobal.resolverGen(), no este método.
+  ejecutarPaso() {
     this.dependencias.reiniciarPaso();
     if (!this.proximaInstruccion.estaResuelto()) {
       this.proximaInstruccion.resolver(this);
     }
     if (this.proximaInstruccion.estaResuelto()) {
       if (this.bloque.length === 0) {
+        // Bloque vacío: si hay un frame pendiente es una función sin return explícito
         if (this._callStack.length > 0) {
           this.retornarFuncion(null);
         } else {
@@ -140,7 +121,6 @@ export default class Hilo {
         this.proximaInstruccion = this.bloque.shift();
       }
     }
-    yield* this.estadoGlobal.decidirQuienSigueGen();
   }
 
   // --- Interfaz para las instrucciones ---

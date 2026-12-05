@@ -333,6 +333,161 @@ test("respeta el límite de repeticiones para evitar que un while sin salida cue
   assert.equal(sim.mem.verValor("n"), 5);
 });
 
+test("un ciclo cortado por el límite deja la finalización en 'limite' (no la pisa al terminar)", () => {
+  const { sim } = correr(`
+    global Int n = 0
+    Thread(1){
+      while(true){
+        n = n + 1
+      }
+    }
+  `, { limiteRepeticiones: 5 });
+  assert.equal(sim.finalizacion(), "limite");
+});
+
+test("repeat y for-each que terminan justo en el límite no se reportan como cortados", () => {
+  const { sim: simRepeat } = correr(`
+    global Int n = 0
+    Thread(1){
+      repeat(5){
+        n = n + 1
+      }
+    }
+  `, { limiteRepeticiones: 5 });
+  assert.equal(simRepeat.mem.verValor("n"), 5);
+  assert.equal(simRepeat.finalizacion(), "exitosa");
+
+  const { sim: simForEach } = correr(`
+    global Int n = 0
+    global List l = [1, 1, 1, 1, 1]
+    Thread(1){
+      for(x : l){
+        n = n + x
+      }
+    }
+  `, { limiteRepeticiones: 5 });
+  assert.equal(simForEach.mem.verValor("n"), 5);
+  assert.equal(simForEach.finalizacion(), "exitosa");
+});
+
+test("un programa largo no desborda la pila del scheduler", () => {
+  const { sim } = correr(`
+    global Int n = 0
+    Thread(1){
+      repeat(20000){
+        n = n + 1
+      }
+    }
+  `, { limiteRepeticiones: -1 });
+  assert.equal(sim.mem.verValor("n"), 20000);
+});
+
+test("Thread anidado dentro de Thread(N) lanza hijos que ejecutan su bloque", () => {
+  const { sim } = correr(`
+    global Int n = 0
+    Thread(1){
+      Thread(2){
+        n = n + 1
+      }
+      sleep(50)
+    }
+  `);
+  assert.equal(sim.mem.verValor("n"), 2);
+});
+
+// Monitor con dos variables de condición explícitas, usado por los tests de abajo.
+const MONITOR_DOS_CONDICIONES = (notificacion) => `
+  monitor M {
+    condition a
+    condition b
+    function esperarA() {
+      a.wait()
+      print('despertó')
+    }
+    function notificar() {
+      ${notificacion}
+    }
+  }
+  global M m = new M()
+  Thread(1, 'Espera'){
+    m.esperarA()
+  }
+  Thread(1, 'Notifica'){
+    m.notificar()
+  }
+`;
+
+test("monitor: notify sobre una condición despierta a quien espera en esa condición", () => {
+  const { consola } = correr(MONITOR_DOS_CONDICIONES("a.notify()"));
+  assert.deepEqual(consola, ["despertó"]);
+});
+
+test("monitor: notify sobre otra condición no despierta a quien espera en la primera", () => {
+  assert.throws(
+    () => correr(MONITOR_DOS_CONDICIONES("b.notify()")),
+    (err) => {
+      assert.ok(err instanceof ErrorSimulador);
+      assert.match(err.message, /^Deadlock/);
+      return true;
+    }
+  );
+});
+
+test("monitor: productor-consumidor 2x2 con condiciones explícitas nunca queda en deadlock", () => {
+  // Con las condiciones mezcladas en una sola cola, notify() podía despertar a
+  // un productor en vez de un consumidor y terminar en deadlock (~14% de las corridas).
+  const codigo = `
+    monitor Buffer {
+      condition hayDato
+      condition hayEspacio
+      local Int dato = 0
+      local Bool lleno = false
+      function depositar(Int v) {
+        while (lleno == true) {
+          hayEspacio.wait()
+        }
+        dato = v
+        lleno = true
+        hayDato.notify()
+      }
+      function retirar() {
+        while (lleno == false) {
+          hayDato.wait()
+        }
+        local Int tmp = dato
+        lleno = false
+        hayEspacio.notify()
+        return tmp
+      }
+    }
+    global Buffer b = new Buffer()
+    Thread(2, 'Productor'){
+      b.depositar(getId() * 10 + 1)
+      b.depositar(getId() * 10 + 2)
+    }
+    Thread(2, 'Consumidor'){
+      print(b.retirar())
+      print(b.retirar())
+    }
+  `;
+  for (let i = 0; i < 100; i++) {
+    const { consola } = correr(codigo, { limiteRepeticiones: 20, probabilidad: 0.5 });
+    assert.deepEqual(consola.sort((a, b) => a - b), [1, 2, 11, 12]);
+  }
+});
+
+test("monitor: usar una variable de condición no declarada lanza un ErrorSimulador de tipo runtime", () => {
+  assert.throws(
+    () => correr(MONITOR_DOS_CONDICIONES("c.notify()")),
+    (err) => {
+      assert.ok(err instanceof ErrorSimulador);
+      assert.equal(err.tipo, "runtime");
+      assert.match(err.message, /no existe/);
+      return true;
+    }
+  );
+});
+
 test("paréntesis sin cerrar en un if produce un error de parse", () => {
   assert.throws(
     () => correr(`

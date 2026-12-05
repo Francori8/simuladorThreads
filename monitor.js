@@ -1,5 +1,6 @@
 import Memoria, { formatearAtributos } from "./memoria.js";
 import { Instancia } from "./clase.js";
+import { ErrorSimulador } from "./errores.js";
 
 /**
  * Cola FIFO de threads bloqueados en una variable de condición.
@@ -174,7 +175,7 @@ export class InstanciaMonitor {
 
   getCondicion(nombre) {
     const vc = this.variablesCondicion[nombre];
-    if (!vc) throw new Error(`Variable de condición "${nombre}" no existe en ${this.nombreMonitor}`);
+    if (!vc) throw ErrorSimulador.runtime(`Variable de condición "${nombre}" no existe en ${this.nombreMonitor}`);
     return vc;
   }
 

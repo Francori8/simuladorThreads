@@ -40,8 +40,10 @@ export default class EstadoGlobal {
     this.finalizacion = "limite";
   }
 
+  // No pisar "limite": si algún ciclo se cortó por el máximo de vueltas, el
+  // programa terminó, pero puede no haber hecho todo su trabajo.
   informarEstadoFinalizacionExitosa() {
-    this.finalizacion = "exitosa";
+    this.finalizacion ??= "exitosa";
   }
 
   setProbabilidad(probabilidad) {
@@ -50,28 +52,6 @@ export default class EstadoGlobal {
 
   setModoManual(val) {
     this.modoManual = val;
-  }
-
-  decidirQuienSigue() {
-    // Si hay un thread en atomic, no sortear — ese thread tiene prioridad
-    const enAtomic = this.threads.find(th => th.estaPreparado() && th.estaEnAtomic());
-    if (!enAtomic) this.sortearSuerte();
-    const preparados = enAtomic ? [enAtomic] : this.threadPreparados();
-    if (preparados.length > 0) {
-      preparados[0].ejecutarSiguienteInstruccion(this);
-    } else {
-      // Tick de sleep hasta que alguno despierte o no quede nadie durmiendo
-      while (this.threadPreparados().length === 0 && this.threadsDurmiendo().length > 0) {
-        this.threadsDurmiendo().forEach(th => th.tickSleep());
-      }
-      if (this.threadPreparados().length > 0) {
-        this.decidirQuienSigue();
-      } else if (this.threadsBloqueados().length > 0) {
-        this.informarDeadlock();
-      } else {
-        this.informarEstadoFinalizacionExitosa();
-      }
-    }
   }
 
   informarDeadlock() {
@@ -86,49 +66,58 @@ export default class EstadoGlobal {
     this.threads.sort(() => Math.random() - this.probabilidad);
   }
 
+  // Ejecución completa: el mismo bucle que resolverGen, consumido de corrido.
   resolver() {
-    this.threads.forEach(th => th.setEstadoGlobal(this));
-    this.decidirQuienSigue();
+    const generador = this.resolverGen();
+    while (!generador.next().done);
   }
 
-  // --- Versión generador para modo paso a paso ---
-
+  // Bucle del scheduler, compartido por los tres modos (Ejecutar, Paso a
+  // paso y Explorador). Es iterativo a propósito: si cada paso invocara al
+  // siguiente (recursión o yield* anidados), la pila crece un nivel por paso
+  // — revienta en programas de unos miles de pasos, y cada next() tiene que
+  // atravesar toda la cadena de generadores, lo que vuelve cuadrático el
+  // costo de una ejecución (y del Explorador, que re-ejecuta en cada nodo).
   *resolverGen() {
     this.threads.forEach(th => th.setEstadoGlobal(this));
-    yield* this.decidirQuienSigueGen();
+    while (true) {
+      if (!this.estaEnAtomic()) yield; // pausa acá — el worker inyecta threadIdForzado antes del next()
+
+      const elegido = this.elegirSiguiente();
+      if (elegido) {
+        elegido.ejecutarPaso();
+        continue;
+      }
+
+      // Nadie preparado: tick de sleep hasta que alguno despierte o no quede nadie durmiendo
+      while (this.threadPreparados().length === 0 && this.threadsDurmiendo().length > 0) {
+        this.threadsDurmiendo().forEach(th => th.tickSleep());
+      }
+      if (this.threadPreparados().length > 0) continue;
+      if (this.threadsBloqueados().length > 0) this.informarDeadlock();
+      this.informarEstadoFinalizacionExitosa();
+      return;
+    }
   }
 
-  estaEnAtomic() {
-    return this.threads.some(th => th.estaPreparado() && th.estaEnAtomic());
-  }
-
-  *decidirQuienSigueGen() {
-    if (!this.estaEnAtomic()) yield; // pausa acá — el worker inyecta threadIdForzado antes del next()
-
+  // Thread que da el próximo paso, o null si no hay ninguno preparado.
+  // Prioridad: el que está en atomic, después el forzado (modo manual /
+  // Explorador), y si no, el primero preparado tras el sorteo.
+  elegirSiguiente() {
     const enAtomic = this.threads.find(th => th.estaPreparado() && th.estaEnAtomic());
+    if (enAtomic) return enAtomic;
+
     let elegido = null;
-    if (enAtomic) {
-      elegido = enAtomic;
-    } else if (this.threadIdForzado !== undefined && this.threadIdForzado !== null) {
+    if (this.threadIdForzado !== undefined && this.threadIdForzado !== null) {
       elegido = this.threads.find(th => th.id === this.threadIdForzado && th.estaPreparado()) ?? null;
       this.threadIdForzado = null;
     }
     if (!elegido && !this.modoManual) this.sortearSuerte();
-    const preparados = elegido ? [elegido] : this.threadPreparados();
-    if (preparados.length > 0) {
-      yield* preparados[0].ejecutarSiguienteInstruccionGen();
-    } else {
-      while (this.threadPreparados().length === 0 && this.threadsDurmiendo().length > 0) {
-        this.threadsDurmiendo().forEach(th => th.tickSleep());
-      }
-      if (this.threadPreparados().length > 0) {
-        yield* this.decidirQuienSigueGen();
-      } else if (this.threadsBloqueados().length > 0) {
-        this.informarDeadlock();
-      } else {
-        this.informarEstadoFinalizacionExitosa();
-      }
-    }
+    return elegido ?? this.threadPreparados()[0] ?? null;
+  }
+
+  estaEnAtomic() {
+    return this.threads.some(th => th.estaPreparado() && th.estaEnAtomic());
   }
 
   threadPreparados() {

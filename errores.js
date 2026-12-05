@@ -48,6 +48,9 @@ function sugerirCausa(mensaje) {
   if (/Método desconocido/.test(mensaje)) {
     return `Revisá que el método esté definido dentro de la clase o monitor, y que el nombre esté bien escrito.`;
   }
+  if (/Variable de condición .* no existe/.test(mensaje)) {
+    return `Declarala dentro del monitor con "condition nombre" antes de usar nombre.wait() o nombre.notify().`;
+  }
   if (/wait\/notify usado fuera de un monitor/.test(mensaje)) {
     return `"wait" y "notify" solo se pueden usar dentro de métodos de un monitor.`;
   }

@@ -470,13 +470,14 @@ export class CicloForEach extends Instruccion {
   }
 
   resolver(hilo) {
+    // Primero el fin natural: recorrer exactamente `maximo` elementos no es cortar por límite
+    if (this.indice >= this.lista.length) {
+      this.resuelto = true;
+      return;
+    }
     if (this.maximo === 0) {
       this.resuelto = true;
       hilo.resolverMaximoCiclos();
-      return;
-    }
-    if (this.indice >= this.lista.length) {
-      this.resuelto = true;
       return;
     }
 
@@ -524,13 +525,14 @@ export class CicloRepeat extends Instruccion {
   }
 
   resolver(hilo) {
+    // Primero el fin natural: repeat(n) con n igual al límite no es cortar por límite
+    if (this.contador <= 0) {
+      this.resuelto = true;
+      return;
+    }
     if (this.maximo === 0) {
       this.resuelto = true;
       hilo.resolverMaximoCiclos();
-      return;
-    }
-    if (this.contador <= 0) {
-      this.resuelto = true;
       return;
     }
 

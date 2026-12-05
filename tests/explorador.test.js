@@ -181,6 +181,20 @@ test("explorar() respeta maxCaminos y marca truncado", () => {
   assert.ok(r.caminosExplorados <= 50, "no debe superar el límite pedido");
 });
 
+test("ejecutarSecuencia sobre un programa largo no desborda la pila del generador", () => {
+  const codigo = `
+    global Int n = 0
+    Thread(1){
+      repeat(5000){
+        n = n + 1
+      }
+    }
+  `;
+  const exp = new Explorador(codigo, -1);
+  const r = exp.ejecutarSecuencia([]);
+  assert.deepEqual(r.valoresFinales, ["n: 5000"]);
+});
+
 // Etapa 2: tests contra los ejemplos reales de ejemplo.js (o equivalentes
 // mínimos), no solo casos armados a mano.
 

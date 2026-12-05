@@ -941,13 +941,12 @@ class Parser {
           expr = new Send(expr, arg);
         } else if (method === 'receive') {
           expr = new Receive(expr);
-        } else if (method === 'wait') {
-          // condicion.wait() o this.wait() — la expr es la condición o el monitor
-          expr = new Wait(new LecturaCondicion('_default'));
-        } else if (method === 'notify') {
-          expr = new Notify(new LecturaCondicion('_default'));
-        } else if (method === 'notifyAll') {
-          expr = new NotifyAll(new LecturaCondicion('_default'));
+        } else if (method === 'wait' || method === 'notify' || method === 'notifyAll') {
+          // condicion.wait() usa esa variable de condición; this.wait() usa la implícita del monitor
+          const condicion = new LecturaCondicion(expr instanceof Lectura ? expr.variable : '_default');
+          expr = method === 'wait'   ? new Wait(condicion)
+               : method === 'notify' ? new Notify(condicion)
+               :                       new NotifyAll(condicion);
         } else if (tieneLlamada) {
           // Con paréntesis: puede ser método de instancia o método built-in (length, etc.)
           // LlamadaMetodo hace dispatch en runtime según el tipo del objeto
@@ -1161,7 +1160,8 @@ export function parsear(textoRaw, mem, consola, limiteRepeticiones) {
       const funcionesCopia  = {};
       const clasesCopia     = {};
       const monitoresCopia  = {};
-      const parserCopia     = new Parser(tokensCopia, mem, consola, limiteRepeticiones, funcionesCopia, clasesCopia, monitoresCopia);
+      // textoRaw hace falta para los Thread(...) anidados: se re-parsean desde el texto fuente
+      const parserCopia     = new Parser(tokensCopia, mem, consola, limiteRepeticiones, funcionesCopia, clasesCopia, monitoresCopia, textoRaw);
       const { threads: threadsCopia } = parserCopia.parseProgram();
       hilos.push(new Hilo(
         idThread++,
