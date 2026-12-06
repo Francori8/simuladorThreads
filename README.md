@@ -326,6 +326,7 @@ Idea: agregar un tercer modo de ejecución (junto a "Ejecutar" y "Paso a paso") 
 Decisión de diseño clave: **no agregar `assert` ni ninguna instrucción nueva al pseudocódigo**. Mezclar la propiedad a verificar con el algoritmo que se está modelando iría contra el espíritu del simulador (foco en concurrencia, no en programar tests). El explorador reporta automáticamente, sin configuración del usuario:
 1. **Deadlocks** — ¿existe algún camino que termine en deadlock? Si sí, guarda la secuencia exacta para poder cargarla en el visor de traza existente.
 2. **Rango de valores finales de cada variable global** — el conjunto de valores distintos observados al final de la ejecución, across todos los caminos explorados, con frecuencia de cada uno (ej. "`contador` terminó en 2 el 77% de los caminos, en 1 el 23%").
+3. **Salidas de consola posibles** — si los `print` de threads distintos pueden quedar en otro orden, las salidas distintas que puede dejar la consola, cada una con un botón para reproducirla en Paso a paso (ej. "Interleaving": `rojo · azul · rojo · azul`, `azul · azul · rojo · rojo`, …).
 
 #### Motor de exploración
 
@@ -346,7 +347,7 @@ Si en el futuro la re-ejecución resulta demasiado lenta y hace falta clonado re
 
 Está probado que así se alcanzan todos los deadlocks y todos los estados finales, corriendo una ejecución por cada orden distinto de los pasos que chocan, no una por cada entrelazado.
 
-**Qué cuenta como acceso compartido** (`dependencias.js`, registrado por turno: un micro-paso, o una función `atomic` entera): variables globales, distinguiendo lectura y escritura (`l` choca con `l[i]`, pero `l[0]` no choca con `l[1]`); atributos de cualquier instancia, aunque cada thread la tenga en una variable local; campos de un `Request`; operaciones de semáforos, canales y monitores, incluidos `wait`/`notify` (cambian quién tiene el lock); y la "vida" de un hilo hijo, que decide el final de su padre (lo corte o no). Los objetos se identifican por orden de creación (`idRecurso`), con la cuenta reiniciada en cada ejecución, para poder comparar pasos de ejecuciones distintas (lo necesitan los sleep sets).
+**Qué cuenta como acceso compartido** (`dependencias.js`, registrado por turno: un micro-paso, o una función `atomic` entera): variables globales, distinguiendo lectura y escritura (`l` choca con `l[i]`, pero `l[0]` no choca con `l[1]`); atributos de cualquier instancia, aunque cada thread la tenga en una variable local; campos de un `Request`; operaciones de semáforos, canales y monitores, incluidos `wait`/`notify` (cambian quién tiene el lock); la consola (el orden de los `print` de threads distintos cambia la salida); y la "vida" de un hilo hijo, que decide el final de su padre (lo corte o no). Los objetos se identifican por orden de creación (`idRecurso`), con la cuenta reiniciada en cada ejecución, para poder comparar pasos de ejecuciones distintas (lo necesitan los sleep sets).
 
 **Muestreo al azar como complemento**: si la exploración no termina en 500 ejecuciones, una de cada 10 se corre al azar de punta a punta. DPOR recorre primero las variantes del final de cada ejecución, y en un programa grande puede agotar `maxCaminos` sin probar órdenes distintos al principio. Las ejecuciones al azar son reales: lo que encuentran es válido, pero no forman parte de la garantía exhaustiva (que en ese caso ya no se cumplía).
 
@@ -361,13 +362,13 @@ Está probado que así se alcanzan todos los deadlocks y todos los estados final
 | Mutex, 2 threads (`s0`) | 758 | 84 | 4 |
 | Deadlock cruzado (`e4`) | 2.806 | 384 | 9 |
 | `repeat`/`for` con 2 threads (`c2`, `c3`) | más de 60.000 | no termina | 328 |
-| Filósofos, 5 threads (`a3`, `a4`) | — | no termina (ni con 100.000) | ~400, en menos de 1 s |
+| Filósofos, 5 threads (`a3`, `a4`) | — | no termina (ni con 100.000) | ~1.700, en menos de 1 s (cada filósofo imprime: más de 100 salidas de consola distintas) |
 
 **Huecos de la poda anterior** (encontrados al compararla con fuerza bruta, corregidos): no registraba que el final de un padre corta a sus hijos (perdía los caminos donde el hijo corre antes); registraba `l` y `l[i]` como recursos distintos; una lectura `l[i]` dejaba una copia local de la lista y las lecturas siguientes no se veían; de una función `atomic` solo quedaba registrado el último micro-paso; y las ramas hijas se armaban desalineadas cuando había pasos sin elección antes de la bifurcación.
 
 **Limitaciones**:
 - Programas donde los threads se bloquean y se despiertan muchas veces no terminan en el tope (en el catálogo: Split mutex y las dos versiones de Lectores-Escritores). Que un thread espere y otro le pase el permiso, o que llegue después y lo tome libre, son órdenes distintos de pasos que chocan, aunque terminen en el mismo estado; con ciclos de 10 vueltas se multiplican. No se los trata como equivalentes porque en un semáforo fuerte la posición en la cola sí importa.
-- La salida de consola no es parte del resultado: el orden de los `print` no cuenta como diferencia (el ejemplo "Interleaving" da un solo camino).
+- Contar la consola como recurso compartido tiene costo: un programa que imprime mucho desde varios threads explora un camino por cada orden posible de sus `print` (Barrera pasó de ~200 a ~7.700 caminos, unos 3 s). Es el precio de poder mostrar todas las salidas.
 - Programas muy largos pueden cortarse por `maxCaminos` o `maxProfundidad`; en ese caso Verificar lo avisa ("exploración parcial").
 
 #### Arquitectura propuesta
@@ -404,7 +405,7 @@ Está probado que así se alcanzan todos los deadlocks y todos los estados final
 
 7. [x] `explorador.worker.js`: mismo patrón que `simulador.worker.js`, corre `Explorador.explorar()` y postea progreso cada N caminos (para barra de progreso) y el resultado final.
 8. [x] UI mínima: botón "Verificar" en `index.html`, resultado en texto plano en un panel nuevo (reusar estilos de `panel-error` / `panel` existentes en `style.css`).
-9. [x] UI: cargar un camino de deadlock en Paso a paso — `verificar.js` muestra un botón por cada uno de los 3 caminos más cortos; `pasoapaso.worker.js` recibe la `secuencia` y la fuerza con las mismas reglas que `Explorador.ejecutarSecuencia` (`EstadoGlobal.usarReglasDeterministas()`: sin sorteo del scheduler, que es lo único que sortea). Lo mismo para cada valor final distinto: si una variable puede terminar con varios valores (una race condition), un botón "variable = valor" por cada uno reproduce un camino que termina así (`Explorador.explorar` guarda el primero en `caminoPorValor`).
+9. [x] UI: cargar un camino de deadlock en Paso a paso — `verificar.js` muestra un botón por cada uno de los 3 caminos más cortos; `pasoapaso.worker.js` recibe la `secuencia` y la fuerza con las mismas reglas que `Explorador.ejecutarSecuencia` (`EstadoGlobal.usarReglasDeterministas()`: sin sorteo del scheduler, que es lo único que sortea). Lo mismo para cada valor final distinto: si una variable puede terminar con varios valores (una race condition), un botón "variable = valor" por cada uno reproduce un camino que termina así (`Explorador.explorar` guarda el primero en `caminoPorValor`). Y para cada salida de consola distinta (hasta 6, las más frecuentes), un botón "Ver salida N" (`salidasConsola`).
 
 Cada tarea de la Etapa 1 y 2 es commiteable por separado y verificable con `node --test`, sin depender de la UI — se puede parar en cualquier punto entre etapas y ya queda algo útil y probado.
 

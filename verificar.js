@@ -4,6 +4,8 @@ const $ = (id) => document.getElementById(id);
 
 const MAX_CAMINOS_A_REPRODUCIR = 3;  // deadlocks
 const MAX_VALORES_A_REPRODUCIR = 12; // botones "variable = valor"
+const MAX_SALIDAS_A_MOSTRAR = 6;     // salidas de consola distintas (con su botón)
+const MAX_LARGO_SALIDA = 120;        // caracteres de cada salida en el resumen
 
 let worker = null;
 let verificado = null; // { codigo, limiteRepeticiones } — lo que se verificó, aunque el editor cambie después
@@ -69,9 +71,10 @@ export function cancelarVerificacion() {
 }
 
 function renderResultado(panel, data) {
-  const { caminosExplorados, truncado, deadlocks, valoresPorVariable, caminoPorValor } = data;
+  const { caminosExplorados, truncado, deadlocks, valoresPorVariable, caminoPorValor, salidasConsola } = data;
   const huboDeadlock = deadlocks.length > 0;
   const huboVariacion = Object.values(valoresPorVariable).some(vals => vals.length > 1);
+  const salidasDistintas = salidasConsola.length > 1;
 
   const resumen = [];
   resumen.push(
@@ -98,25 +101,69 @@ function renderResultado(panel, data) {
       const marca = entradas.length > 1 ? "⚠️ " : "";
       valores.push(`  ${marca}${nombre}: ${detalle}`);
     }
-    if (huboVariacion) {
-      valores.push("");
-      valores.push("(% = proporción entre los caminos explorados: cada uno representa a todos los entrelazados equivalentes, así que no es la probabilidad de que pase al ejecutar)");
-    }
   }
 
-  panel.className = huboDeadlock ? "panel-error--error" : (huboVariacion ? "panel-error--aviso" : "panel-error--ok");
-  // Todo como texto (append de strings): el panel tiene white-space: pre-wrap
+  // Las más frecuentes primero; a igual cantidad, por texto, para que el orden
+  // no cambie entre verificaciones (la exploración prueba primero un orden al azar)
+  const salidas = [...salidasConsola]
+    .sort((a, b) => b.cantidad - a.cantidad || a.salida.localeCompare(b.salida))
+    .slice(0, MAX_SALIDAS_A_MOSTRAR);
+  const totalSalidas = salidasConsola.reduce((acc, { cantidad }) => acc + cantidad, 0);
+  const textoSalidas = [];
+  if (salidasDistintas) {
+    textoSalidas.push(`⚠️ La consola puede terminar con ${salidasConsola.length} salidas distintas:`);
+    salidas.forEach(({ salida, cantidad }, i) => {
+      textoSalidas.push(`  ${i + 1}. ${resumirSalida(salida)} (${Math.round((cantidad / totalSalidas) * 100)}%)`);
+    });
+    if (salidasConsola.length > salidas.length) {
+      textoSalidas.push(`  … y ${salidasConsola.length - salidas.length} más`);
+    }
+  } else if (salidasConsola.length === 1 && salidasConsola[0].salida !== "") {
+    textoSalidas.push("Salida de consola: siempre la misma.");
+  }
+
+  panel.className = huboDeadlock
+    ? "panel-error--error"
+    : (huboVariacion || salidasDistintas ? "panel-error--aviso" : "panel-error--ok");
+
+  // Todo como texto (append de strings): el panel tiene white-space: pre-wrap.
+  // Los botones van en un div, que ya corta la línea: el texto que les sigue
+  // no necesita la línea en blanco que separa las secciones.
   panel.replaceChildren(resumen.join("\n"));
-  if (huboDeadlock) {
-    panel.append(botonesReproducir(caminosHastaDeadlock(deadlocks)));
-  } else if (valores.length > 0) {
-    panel.append("\n\n");
-  }
-  panel.append(valores.join("\n"));
+  let despuesDeBotones = false;
+  const agregarTexto = (texto) => {
+    panel.append(despuesDeBotones ? texto : `\n\n${texto}`);
+    despuesDeBotones = false;
+  };
+  const agregarBotones = (caminos) => {
+    panel.append(botonesReproducir(caminos));
+    despuesDeBotones = true;
+  };
+
+  if (huboDeadlock) agregarBotones(caminosHastaDeadlock(deadlocks));
+  if (valores.length > 0) agregarTexto(valores.join("\n"));
   if (huboVariacion) {
-    panel.append("\n\nVer en Paso a paso un camino que termina con:");
-    panel.append(botonesReproducir(caminosPorValor(valoresPorVariable, caminoPorValor)));
+    agregarTexto("Ver en Paso a paso un camino que termina con:");
+    agregarBotones(caminosPorValor(valoresPorVariable, caminoPorValor));
   }
+  if (textoSalidas.length > 0) agregarTexto(textoSalidas.join("\n"));
+  if (salidasDistintas) {
+    agregarBotones(salidas.map(({ secuencia }, i) => ({
+      texto: `Ver salida ${i + 1}`,
+      titulo: "Reproduce un entrelazado que deja esta salida en la consola",
+      secuencia,
+    })));
+  }
+  if (huboVariacion || salidasDistintas) {
+    agregarTexto("(% = proporción entre los caminos explorados: cada uno representa a todos los entrelazados equivalentes, así que no es la probabilidad de que pase al ejecutar)");
+  }
+}
+
+// Una salida de consola en una sola línea, recortada si es muy larga.
+function resumirSalida(salida) {
+  if (salida === "") return "(vacía)";
+  const enUnaLinea = salida.split("\n").join(" · ");
+  return enUnaLinea.length > MAX_LARGO_SALIDA ? `${enUnaLinea.slice(0, MAX_LARGO_SALIDA)}…` : enUnaLinea;
 }
 
 // Los caminos que llevaron a deadlock, los más cortos primero (son los más

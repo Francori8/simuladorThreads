@@ -518,3 +518,37 @@ Thread(2){
   const valoresN = [...r.valoresPorVariable["n"].keys()].sort();
   assert.deepEqual(valoresN, ["1", "2"]);
 });
+
+test("explorar() sobre el ejemplo b0 (Interleaving) ve todos los órdenes posibles de los print", () => {
+  // ejemplo.js, id "b0": el orden de los print de threads distintos cambia la
+  // salida, así que la consola cuenta como un recurso compartido.
+  const codigo = ejemplos[0].ejemplos.find(e => e.id === "b0").texto;
+  const exp = new Explorador(codigo);
+  const r = exp.explorar();
+  assert.equal(r.truncado, false);
+  // 2 'rojo' y 2 'azul' en cualquier orden: 4! / (2! * 2!) = 6 salidas
+  const salidas = [...r.salidasConsola.keys()].sort();
+  assert.equal(salidas.length, 6);
+  for (const salida of salidas) {
+    assert.deepEqual(salida.split("\n").sort(), ["azul", "azul", "rojo", "rojo"]);
+  }
+  // Y el camino guardado para cada salida la reproduce
+  for (const [salida, { secuencia }] of r.salidasConsola) {
+    assert.equal(exp.ejecutarSecuencia(secuencia).salida, salida);
+  }
+});
+
+test("explorar() no ve salidas distintas si un solo thread imprime", () => {
+  const exp = new Explorador(`
+    global Int n = 0
+    Thread(2){
+      n = n + 1
+    }
+    Thread(1){
+      print('hola')
+      print('chau')
+    }
+  `);
+  const r = exp.explorar();
+  assert.deepEqual([...r.salidasConsola.keys()], ["hola\nchau"]);
+});

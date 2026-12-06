@@ -34,6 +34,7 @@ export default class Explorador {
   //
   // Devuelve:
   //   - valoresFinales: resultado de mem.mostrarMemoria() al terminar (o al cortar)
+  //   - salida: lo que quedó impreso en la consola, las líneas unidas con "\n"
   //   - deadlock: mensaje de error si la ejecución terminó en deadlock, si no null
   //   - bifurcacion: { secuencia, idsPreparados } del primer punto de decisión no
   //     resuelto por `secuencia` (null si la secuencia alcanzó para llegar al
@@ -80,6 +81,7 @@ export default class Explorador {
 
     return {
       valoresFinales: mem.mostrarMemoria(),
+      salida: consolaVirtual.lines.join("\n"),
       deadlock,
       bifurcacion,
       estadoGlobal,
@@ -128,7 +130,7 @@ export default class Explorador {
         throw e;
       }
     }
-    return { eventos, deadlock, cortada, valoresFinales: mem.mostrarMemoria() };
+    return { eventos, deadlock, cortada, valoresFinales: mem.mostrarMemoria(), salida: consolaVirtual.lines.join("\n") };
   }
 
   static #evento(estadoGlobal, antes, habilitados) {
@@ -188,6 +190,8 @@ export default class Explorador {
   //   - valoresPorVariable: { nombreVar: Map<valorString, cantidadDeCaminos> }
   //   - caminoPorValor: { nombreVar: Map<valorString, secuencia> }, un camino
   //     que termina con cada valor, también para reproducirlo en Paso a paso
+  //   - salidasConsola: Map<salida, { cantidad, secuencia }>: lo que pudo quedar
+  //     impreso en la consola (las líneas unidas con "\n"), con un camino para cada una
   explorar({ maxCaminos = 100000, maxProfundidad = 500, onProgreso = null } = {}) {
     const resultado = {
       caminosExplorados: 0,
@@ -195,6 +199,7 @@ export default class Explorador {
       deadlocks: [],
       valoresPorVariable: {},
       caminoPorValor: {},
+      salidasConsola: new Map(),
     };
     let corridas = 0;
     let ultimoAviso = Date.now();
@@ -229,6 +234,9 @@ export default class Explorador {
             resultado.caminoPorValor[nombre].set(valor, r.eventos.map(e => e.hilo));
           }
         }
+        const salida = resultado.salidasConsola.get(r.salida);
+        if (salida) salida.cantidad++;
+        else resultado.salidasConsola.set(r.salida, { cantidad: 1, secuencia: r.eventos.map(e => e.hilo) });
       }
     };
 

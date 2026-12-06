@@ -218,6 +218,10 @@ export class Imprimir extends Instruccion {
       this.valor.resolver(hilo);
     } else {
       const v = this.valor.resolverPuro();
+      // La consola es un recurso compartido más: el orden de los print de
+      // threads distintos cambia la salida (el nombre no puede chocar con una
+      // variable, porque "<" no es válido en un identificador)
+      hilo.dependencias.escribir("<consola>");
       this.consola.log(v);
       hilo.informar("Imprimir", v);
       this.resuelto = true;

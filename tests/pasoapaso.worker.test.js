@@ -145,3 +145,24 @@ test("Paso a paso reproduce el camino que lleva a cada valor final encontrado po
     assert.deepEqual(ultimasVariables, [`n: ${valor}`]);
   }
 });
+
+test("Paso a paso reproduce el camino que deja cada salida de consola encontrada por Verificar", () => {
+  const INTERLEAVING = `
+    Thread(2){
+      print('rojo')
+    }
+    Thread(1){
+      print('azul')
+    }
+  `;
+  const { salidasConsola } = new Explorador(INTERLEAVING).explorar();
+  assert.equal(salidasConsola.size, 3);
+  for (const [salida, { secuencia }] of salidasConsola) {
+    mensajes.length = 0;
+    enviar({ cmd: "iniciar", codigo: INTERLEAVING, limiteRepeticiones: 10, probabilidad: 0.5, secuencia });
+    avanzarHastaElFinal();
+    assert.ok(mensajes.some(m => m.tipo === "fin"), "debería terminar normalmente");
+    const consola = mensajes.filter(m => m.consolaLines).at(-1).consolaLines;
+    assert.equal(consola.join("\n"), salida);
+  }
+});
