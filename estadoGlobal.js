@@ -1,12 +1,10 @@
 import { ErrorSimulador } from "./errores.js";
-import { azarDeterminista } from "./azar.js";
 
 export default class EstadoGlobal {
   constructor(threads) {
     this.probabilidad = 0;
     this.estados = [];
     this.threads = threads;
-    this.azar = Math.random; // todo sorteo de la ejecución pasa por acá (ver usarReglasDeterministas)
   }
 
   informar(estado) {
@@ -52,11 +50,11 @@ export default class EstadoGlobal {
 
   // Reglas del Explorador, y de la reproducción de uno de sus caminos en Paso
   // a paso: el scheduler no sortea (se fuerza un thread o se toma el primero
-  // preparado) y lo que igual sortea —la pelea por el lock de un monitor— usa
-  // un azar con semilla fija. Misma secuencia forzada ⇒ misma ejecución.
+  // preparado). Es lo único que sortea en toda la ejecución —hasta quién gana
+  // el lock de un monitor lo decide el scheduler—, así que misma secuencia
+  // forzada ⇒ misma ejecución.
   usarReglasDeterministas() {
     this.setModoManual(true);
-    this.azar = azarDeterminista();
   }
 
   informarDeadlock() {
@@ -68,7 +66,7 @@ export default class EstadoGlobal {
   }
 
   sortearSuerte() {
-    this.threads.sort(() => this.azar() - this.probabilidad);
+    this.threads.sort(() => Math.random() - this.probabilidad);
   }
 
   // Ejecución completa: el mismo bucle que resolverGen, consumido de corrido.

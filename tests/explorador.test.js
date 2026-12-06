@@ -278,6 +278,68 @@ test("explorar() verifica Filósofos con 5 threads de forma exhaustiva", () => {
   assert.equal(sinDeadlock.deadlocks.length, 0, "a4 no tiene ningún camino en deadlock");
 });
 
+test("explorar() ve todos los órdenes en que los threads pueden ganar el lock de un monitor", () => {
+  // Al soltarse el lock, los que esperaban compiten y el scheduler decide:
+  // Verificar tiene que probar a cada uno ganando (antes se sorteaba).
+  const r = new Explorador(`
+    monitor M {
+      local Int orden = 0
+      function entrar(Int id) {
+        orden = orden * 10 + id
+      }
+    }
+    global M m = new M()
+    Thread(3){
+      m.entrar(getId() + 1)
+    }
+  `).explorar();
+  assert.equal(r.truncado, false);
+  assert.deepEqual(valoresDe(r, "m"), [123, 132, 213, 231, 312, 321].map(o => `M(orden: ${o})`));
+});
+
+test("explorar(): un wait() dentro de una llamada re-entrante no deja ver el monitor a medias", () => {
+  // externo() llama a interno(), que espera. Al recuperar el lock vuelve al
+  // mismo nivel de re-entrada: externo() sigue con el lock tomado, así que C
+  // nunca puede ver n = 1 (antes, wait() soltaba el lock y lo recuperaba en el nivel 1).
+  const r = new Explorador(`
+    monitor M {
+      local Bool listo = false
+      local Int n = 0
+      function interno() {
+        while (listo == false) {
+          wait()
+        }
+        n = n + 1
+      }
+      function externo() {
+        this.interno()
+        n = n + 10
+      }
+      function avisar() {
+        listo = true
+        notifyAll()
+      }
+      function leer() {
+        return n
+      }
+    }
+    global M m = new M()
+    global Int visto = -1
+    Thread(1, 'A'){
+      m.externo()
+    }
+    Thread(1, 'B'){
+      m.avisar()
+    }
+    Thread(1, 'C'){
+      visto = m.leer()
+    }
+  `).explorar();
+  assert.equal(r.truncado, false);
+  assert.deepEqual(valoresDe(r, "visto"), ["0", "11"]);
+  assert.deepEqual(valoresDe(r, "m"), ["M(listo: true, n: 11)"]);
+});
+
 test("las ramas parten exactamente de la bifurcación, contando los pasos sin elección", () => {
   // Con semáforos hay tramos con un solo thread preparado entre el final de
   // la secuencia forzada y la bifurcación. Si la rama hija agregara su elección
@@ -314,7 +376,7 @@ test("las ramas parten exactamente de la bifurcación, contando los pasos sin el
   assert.ok(conPasosSinEleccion > 0, "el programa tiene que cubrir el caso de pasos sin elección antes de bifurcar");
 });
 
-test("ejecutarSecuencia es determinista también con monitores (la pelea por el lock usa azar con semilla)", () => {
+test("ejecutarSecuencia es determinista también con monitores (quién gana el lock lo decide el scheduler)", () => {
   const codigo = `
     monitor M {
       local Int x = 0

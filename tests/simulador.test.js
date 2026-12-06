@@ -565,6 +565,26 @@ test("la traza son datos planos (strings), no HTML armado por el motor", () => {
   assert.equal(impresion.threadLabel, "TH 0 : <b>T</b>");
 });
 
+test("monitor: this.metodo() llama a otro método del mismo monitor (re-entrada)", () => {
+  const { sim } = correr(`
+    monitor M {
+      local Int n = 0
+      function interno() {
+        n = n + 1
+      }
+      function externo() {
+        this.interno()
+        n = n + 10
+      }
+    }
+    global M m = new M()
+    Thread(2){
+      m.externo()
+    }
+  `, { probabilidad: 0.5 });
+  assert.equal(sim.mem.verValor("m").toString(), "M(n: 22)");
+});
+
 // Monitor con dos variables de condición explícitas, usado por los tests de abajo.
 const MONITOR_DOS_CONDICIONES = (notificacion) => `
   monitor M {

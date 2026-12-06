@@ -1035,7 +1035,8 @@ export class Release extends Instruccion {
 // ─── Monitor ──────────────────────────────────────────────────────────────────
 
 // Intenta tomar el lock del monitor al entrar a un método.
-// Si el lock está libre → lo toma y sigue. Si está ocupado → bloquea el thread.
+// Si el lock está libre → lo toma y sigue. Si está ocupado → el thread espera, y
+// cuando el lock se suelte vuelve a intentar (compitiendo con los demás).
 // No se marca resuelta hasta que el thread efectivamente tiene el lock.
 export class EntradaMonitor extends Instruccion {
   constructor(instanciaExpr) {
@@ -1057,14 +1058,10 @@ export class EntradaMonitor extends Instruccion {
     if (!(inst instanceof InstanciaMonitor)) {
       throw ErrorSimulador.runtime(`Se esperaba un monitor`);
     }
-    // intentarTomarLock devuelve true si tomó el lock, false si quedó bloqueado
-    const ok = inst.intentarTomarLock(hilo, this);
-    if (ok) this.resuelto = true;
-    // Si no ok, el thread quedó bloqueado — esta instrucción NO se marca resuelta.
-    // Cuando el monitor libere el lock y despierte este thread, llamará a resolverComoDesbloqueado()
+    // intentarTomarLock devuelve true si tomó el lock, false si quedó esperando
+    if (inst.intentarTomarLock(hilo)) this.resuelto = true;
   }
 
-  resolverComoDesbloqueado() { this.resuelto = true; }
   toString() { return `[EntradaMonitor]`; }
 }
 
@@ -1084,43 +1081,47 @@ export class SalidaMonitor extends Instruccion {
 }
 
 // wait() — suelta el lock y encola el thread en la variable de condición.
+// Cuando lo notifican compite por el lock con los demás; la instrucción
+// termina recién cuando lo recupera.
 export class Wait extends Instruccion {
   constructor(condicionExpr) {
     super();
     this.condicionExpr = condicionExpr; // expresión que resuelve a VariableCondicion
+    this.notificada = false;
   }
 
   reiniciar() {
     super.reiniciar();
     this.condicionExpr.reiniciar();
+    this.notificada = false;
   }
+
+  // Llamado por notify()/notifyAll()
+  notificar() { this.notificada = true; }
 
   resolver(hilo) {
     if (!this.condicionExpr.estaResuelto()) {
       this.condicionExpr.resolver(hilo);
       return;
     }
-    const vc            = this.condicionExpr.resolverPuro();
-    const instMonitor   = hilo.getMonitorActivo();
-    hilo.informar("Wait", `esperando en condición`);
-    // Soltar el lock antes de encolar
-    hilo.dependencias.escribir(instMonitor);
-    instMonitor.lock = null;
-    // Despertar a un thread que esperaba el lock (si hay)
-    if (instMonitor.colaLock.length > 0) {
-      instMonitor.colaLock.sort(() => hilo.estadoGlobal.azar() - 0.5);
-      const { hilo: sig, instruccion } = instMonitor.colaLock.shift();
-      instMonitor.lock = sig;
-      sig.despertarEnMonitor(instruccion);
-      sig.informar("MonitorEntra", `${instMonitor.nombreMonitor} — lock tomado`);
+    const instMonitor = hilo.getMonitorActivo();
+    if (this.notificada) {
+      // Ya lo notificaron y lo despertaron: vuelve a intentar tomar el lock,
+      // con la re-entrada que tenía al esperar (wait dentro de un método
+      // llamado desde otro método del mismo monitor)
+      if (instMonitor.intentarTomarLock(hilo)) {
+        instMonitor.profundidad = this.profundidad;
+        this.resuelto = true;
+      }
+      return;
     }
-    // Encolar este thread en la variable de condición (queda bloqueado)
-    vc.encolar(hilo, this);
-    // NO marcar resuelta — el thread está bloqueado.
-    // resolverComoDesbloqueado() se llama cuando notify() lo despierta.
+    hilo.informar("Wait", `esperando en condición`);
+    hilo.dependencias.escribir(instMonitor);
+    this.profundidad = instMonitor.profundidad;
+    instMonitor.soltar();
+    this.condicionExpr.resolverPuro().encolar(hilo, this);
   }
 
-  resolverComoDesbloqueado() { this.resuelto = true; }
   toString() { return `wait()`; }
 }
 
@@ -1144,7 +1145,6 @@ export class Notify extends Instruccion {
     const vc          = this.condicionExpr.resolverPuro();
     const instMonitor = hilo.getMonitorActivo();
     hilo.informar("Notify", `notificando condición`);
-    hilo.dependencias.escribir(instMonitor); // el notificado pasa a competir por el lock
     vc.notificarUno(instMonitor, hilo);
     this.resuelto = true;
   }
@@ -1172,7 +1172,6 @@ export class NotifyAll extends Instruccion {
     const vc          = this.condicionExpr.resolverPuro();
     const instMonitor = hilo.getMonitorActivo();
     hilo.informar("NotifyAll", `notificando todos`);
-    hilo.dependencias.escribir(instMonitor); // los notificados pasan a competir por el lock
     vc.notificarTodos(instMonitor, hilo);
     this.resuelto = true;
   }

@@ -193,8 +193,8 @@ condition nombreCondicion
 
 **Semántica:**
 - Las colas de variables de condición son **FIFO**
-- La pelea por el lock al despertar es **aleatoria** (no FIFO)
-- El monitor es **re-entrante**: si un método llama a otro método del mismo monitor, el lock no se suelta — se mantiene hasta que el método más externo termine
+- Cuando se suelta el lock, todos los que esperaban para entrar (incluidos los ya notificados) se despiertan y **compiten**: entra el primero que elige el scheduler y los demás vuelven a esperar (semántica Mesa). En Ejecutar el ganador es al azar; Verificar explora todos los ganadores posibles
+- El monitor es **re-entrante**: si un método llama a otro método del mismo monitor, el lock no se suelta — se mantiene hasta que el método más externo termine. Un `wait()` suelta el lock entero y, al recuperarlo, vuelve al mismo nivel de re-entrada
 - Se recomienda usar `while` en lugar de `if` para re-verificar la condición al despertar (patrón estándar de monitores)
 
 #### Arquitectura de monitores
@@ -364,7 +364,6 @@ Está probado que así se alcanzan todos los deadlocks y todos los estados final
 
 **Limitaciones**:
 - Programas donde los threads se bloquean y se despiertan muchas veces no terminan en el tope (en el catálogo: Split mutex y las dos versiones de Lectores-Escritores). Que un thread espere y otro le pase el permiso, o que llegue después y lo tome libre, son órdenes distintos de pasos que chocan, aunque terminen en el mismo estado; con ciclos de 10 vueltas se multiplican. No se los trata como equivalentes porque en un semáforo fuerte la posición en la cola sí importa.
-- La pelea por el lock de un monitor (quién entra cuando se libera) se sortea con azar de semilla fija: Verificar ve un ganador por camino, no todos.
 - La salida de consola no es parte del resultado: el orden de los `print` no cuenta como diferencia (el ejemplo "Interleaving" da un solo camino).
 - Programas muy largos pueden cortarse por `maxCaminos` o `maxProfundidad`; en ese caso Verificar lo avisa ("exploración parcial").
 
@@ -402,7 +401,7 @@ Está probado que así se alcanzan todos los deadlocks y todos los estados final
 
 7. [x] `explorador.worker.js`: mismo patrón que `simulador.worker.js`, corre `Explorador.explorar()` y postea progreso cada N caminos (para barra de progreso) y el resultado final.
 8. [x] UI mínima: botón "Verificar" en `index.html`, resultado en texto plano en un panel nuevo (reusar estilos de `panel-error` / `panel` existentes en `style.css`).
-9. [x] UI: cargar un camino de deadlock en Paso a paso — `verificar.js` muestra un botón por cada uno de los 3 caminos más cortos; `pasoapaso.worker.js` recibe la `secuencia` y la fuerza con las mismas reglas que `Explorador.ejecutarSecuencia` (`EstadoGlobal.usarReglasDeterministas()`: sin sorteo del scheduler y con azar de semilla fija para la pelea por el lock de un monitor, `azar.js`). Pendiente: lo mismo para el camino que produjo cada valor final distinto.
+9. [x] UI: cargar un camino de deadlock en Paso a paso — `verificar.js` muestra un botón por cada uno de los 3 caminos más cortos; `pasoapaso.worker.js` recibe la `secuencia` y la fuerza con las mismas reglas que `Explorador.ejecutarSecuencia` (`EstadoGlobal.usarReglasDeterministas()`: sin sorteo del scheduler, que es lo único que sortea). Pendiente: lo mismo para el camino que produjo cada valor final distinto.
 
 Cada tarea de la Etapa 1 y 2 es commiteable por separado y verificable con `node --test`, sin depender de la UI — se puede parar en cualquier punto entre etapas y ya queda algo útil y probado.
 
@@ -463,6 +462,5 @@ Hay dos modos de ejecución, cada uno con su propio worker:
 | `monitor.js` | Clases `Monitor`, `InstanciaMonitor` y `VariableCondicion` |
 | `canal.js` | Clases `Canal` y `Request` para comunicación por mensajes |
 | `traza.js` | Arma en el DOM las entradas de la traza (con `textContent`), para Ejecutar/Comparar y Paso a paso |
-| `azar.js` | Generador pseudoaleatorio con semilla, para que el Explorador y la reproducción de un camino sean deterministas |
 | `ejemplo.js` | Ejemplos precargados por categoría |
 | `errores.js` | Clase ErrorSimulador para errores de parse y runtime |

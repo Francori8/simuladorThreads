@@ -136,10 +136,13 @@ export default class Hilo {
     return null;
   }
 
-  // Devuelve la Instancia activa (para resolver `this`), o null si no hay.
+  // Devuelve el objeto del método en curso (para resolver `this`): una
+  // Instancia o un monitor, o null si no hay.
   getInstanciaActiva() {
     for (let i = this._callStack.length - 1; i >= 0; i--) {
-      if (this._callStack[i].instanciaActiva) return this._callStack[i].instanciaActiva;
+      const frame = this._callStack[i];
+      if (frame.instanciaActiva) return frame.instanciaActiva;
+      if (frame.instanciaMonitor) return frame.instanciaMonitor;
     }
     return null;
   }
@@ -153,10 +156,9 @@ export default class Hilo {
   }
 
   // Bloquea el thread esperando el lock del monitor
-  bloquearEnMonitor(instruccionEntrada) {
+  bloquearEnMonitor() {
     this.preparado = false;
     this.bloqueado = true;
-    this._pendiente = instruccionEntrada;
     this.informar("MonitorEspera", `esperando lock`);
   }
 
@@ -185,12 +187,14 @@ export default class Hilo {
     this.informar("CondEspera", `bloqueado en condición`);
   }
 
-  // Despierta el thread (desde monitor o condición)
-  despertarEnMonitor(instruccion) {
+  // Despierta a un thread que esperaba el lock de un monitor. No se lo da: su
+  // instrucción pendiente (entrar al método, o volver de un wait) vuelve a
+  // intentar tomarlo cuando el scheduler lo elija.
+  despertarParaCompetir(instanciaMonitor) {
     this.preparado = true;
     this.bloqueado = false;
-    instruccion.resolverComoDesbloqueado();
     this._pendiente = null;
+    this.informar("Despertado", `compite por el lock de ${instanciaMonitor.nombreMonitor}`);
   }
 
   leer(nombre) {
