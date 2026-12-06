@@ -614,6 +614,116 @@ test("getIndex() es la posición del thread entre los N de su Thread(N), tambié
   assert.deepEqual(consola, [0, 0, 1]);
 });
 
+// El parser ya no ignora en silencio lo que no entiende: cada uno de estos
+// casos antes daba null, se salteaba o se truncaba sin avisar.
+const esErrorDeSintaxis = (patron) => (err) => {
+  assert.ok(err instanceof ErrorSimulador);
+  assert.equal(err.tipo, "parse");
+  assert.match(err.message, patron);
+  return true;
+};
+
+test("parser: una función se puede llamar antes de declararla, y una inexistente es un error", () => {
+  const { sim } = correr(`
+    global Int n = 0
+    Thread(1){
+      n = doble(21)
+    }
+    function doble(Int x) {
+      return x * 2
+    }
+  `);
+  assert.equal(sim.mem.verValor("n"), 42);
+  assert.throws(() => correr(`
+    global Int n = 0
+    Thread(1){
+      n = dobel(21)
+    }
+  `), esErrorDeSintaxis(/La función "dobel" no existe/));
+});
+
+test("parser: dentro de un método se puede llamar a otro del mismo objeto sin this.", () => {
+  const { sim } = correr(`
+    class C {
+      local Int v = 0
+      function a() {
+        b()
+      }
+      function b() {
+        v = v + 1
+      }
+    }
+    global C c = new C()
+    Thread(1){
+      c.a()
+    }
+  `);
+  assert.equal(sim.mem.verValor("c").toString(), "C(v: 1)");
+});
+
+test("parser: lo que no es una declaración en el nivel principal es un error (ej. una palabra clave mal escrita)", () => {
+  assert.throws(() => correr(`
+    global Int n = 1
+    Thred(1){
+      n = 99
+    }
+  `), esErrorDeSintaxis(/No se esperaba "Thred"/));
+});
+
+test("parser: el valor inicial de una global puede ser una expresión con globales anteriores", () => {
+  const { sim } = correr(`
+    global Int a = 2
+    global Int n = a * 3 + 1
+    global List l = [a, a + 1]
+    Thread(1){
+      print(n)
+    }
+  `);
+  assert.equal(sim.mem.verValor("n"), 7);
+  assert.deepEqual(sim.mem.verValor("l"), [2, 3]);
+  assert.throws(() => correr(`
+    global Int n = x + 1
+    Thread(1){
+      print(n)
+    }
+  `), esErrorDeSintaxis(/antes de que arranquen los threads/));
+});
+
+test("parser: el constructor de un monitor global se ejecuta al declararlo", () => {
+  const { consola } = correr(`
+    monitor M {
+      local Int capacidad = 0
+      constructor(Int c) {
+        capacidad = c * 2
+      }
+      function ver() {
+        return capacidad
+      }
+    }
+    global M m = new M(5)
+    Thread(1){
+      print(m.ver())
+    }
+  `);
+  assert.deepEqual(consola, [10]);
+});
+
+test("lexer: los identificadores pueden tener tildes y ñ, y un carácter desconocido es un error", () => {
+  const { sim } = correr(`
+    global Int año = 2026
+    Thread(1){
+      año = año + 1
+    }
+  `);
+  assert.equal(sim.mem.verValor("año"), 2027);
+  assert.throws(() => correr(`
+    global Int n = 0
+    Thread(1){
+      n = n @ 1
+    }
+  `), esErrorDeSintaxis(/Carácter desconocido/));
+});
+
 // Monitor con dos variables de condición explícitas, usado por los tests de abajo.
 const MONITOR_DOS_CONDICIONES = (notificacion) => `
   monitor M {

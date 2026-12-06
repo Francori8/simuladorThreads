@@ -1,3 +1,5 @@
+import { ErrorSimulador } from "./errores.js";
+
 // ─── Token ───────────────────────────────────────────────────────────────────
 
 export const TK = Object.freeze({
@@ -191,7 +193,7 @@ export class Lexer {
 
   readIdent() {
     let start = this.pos - 1;
-    while (this.peek() !== null && /[\w]/.test(this.peek())) this.advance();
+    while (this.peek() !== null && /[\p{L}\p{N}_]/u.test(this.peek())) this.advance(); // letras con tilde y ñ también
     const word = this.source.slice(start, this.pos);
     const type = KEYWORDS[word] ?? TK.IDENT;
     // Para BOOL guardamos el valor booleano directamente
@@ -223,7 +225,7 @@ export class Lexer {
       if (ch === "'") { this.readString("'"); continue; }
 
       // Identificadores y keywords
-      if (/[a-zA-Z_]/.test(ch)) { this.readIdent(); continue; }
+      if (/[\p{L}_]/u.test(ch)) { this.readIdent(); continue; }
 
       // Operadores y delimitadores
       switch (ch) {
@@ -237,8 +239,14 @@ export class Lexer {
         case "!": this.emit(this.match("=") ? TK.NEQ    : TK.NOT,    ch); break;
         case "<": this.emit(this.match("=") ? TK.LTE    : TK.LT,     ch); break;
         case ">": this.emit(this.match("=") ? TK.GTE    : TK.GT,     ch); break;
-        case "&": if (this.match("&")) this.emit(TK.AND, "&&"); break;
-        case "|": if (this.match("|")) this.emit(TK.OR,  "||"); break;
+        case "&":
+          if (!this.match("&")) throw ErrorSimulador.parse(`"&" suelto: el "y" lógico se escribe &&`, this.line);
+          this.emit(TK.AND, "&&");
+          break;
+        case "|":
+          if (!this.match("|")) throw ErrorSimulador.parse(`"|" suelto: el "o" lógico se escribe ||`, this.line);
+          this.emit(TK.OR, "||");
+          break;
 
         case "(": this.emit(TK.LPAREN,   ch); break;
         case ")": this.emit(TK.RPAREN,   ch); break;
@@ -253,7 +261,7 @@ export class Lexer {
         case ":": this.emit(TK.COLON,     ch); break;
 
         default:
-          console.warn(`Lexer: carácter desconocido '${ch}' en línea ${this.line}`);
+          throw ErrorSimulador.parse(`Carácter desconocido: "${ch}"`, this.line);
       }
     }
 

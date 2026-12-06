@@ -22,7 +22,7 @@ Thread(2){
 
 - `Thread(N)` crea N instancias del mismo bloque
 - `Thread(N, 'nombre')` crea N instancias con nombre — la traza muestra `TH N : Nombre`
-- `global Tipo nombre = valor` declara una variable compartida entre todos los threads
+- `global Tipo nombre = valor` declara una variable compartida entre todos los threads. El valor inicial se calcula antes de que arranquen los threads: puede ser una expresión con literales, listas y globales declaradas más arriba (`global Int n = a * 3 + 1`)
 - `local Tipo nombre = valor` declara una variable local al thread
 - Tipos disponibles: `Int`, `String`, `Bool`, `List`, `Semaphore`
 - `getId()` — id único del thread (el `N` de `TH N` en la traza)
@@ -58,6 +58,7 @@ function Int nombreFuncion(Int param1, Int param2) {
 - El tipo de retorno es opcional
 - Los parámetros pueden llevar tipo o no
 - El interleaving puede ocurrir entre instrucciones de la función
+- Una función se puede llamar desde más arriba de donde está declarada; llamar a una que no existe es un error de sintaxis
 
 ## Semáforos
 
@@ -106,12 +107,12 @@ Thread(2){
 
 - `class NombreClase { ... }` define una clase con atributos, constructor y métodos
 - `local Tipo nombre = valor` dentro de la clase declara un atributo con valor inicial
-- `constructor(params) { ... }` se ejecuta al crear la instancia — puede recibir parámetros
+- `constructor(params) { ... }` se ejecuta al crear la instancia — puede recibir parámetros. En una instancia global (o un monitor global) corre al declararla, antes de que arranquen los threads, así que solo puede asignar valores calculables en ese momento
 - `function nombre(params) { ... }` dentro de la clase define un método
 - `global NombreClase c = new NombreClase(args)` crea una instancia global compartida entre todos los threads
 - `local NombreClase c = new NombreClase(args)` crea una instancia local al thread — no se comparte
 - `c.metodo(args)` llama a un método sobre una instancia — el interleaving puede ocurrir entre instrucciones del método
-- `this.metodo(args)` dentro de un método llama a otro método de la misma instancia
+- `this.metodo(args)` (o directamente `metodo(args)`) dentro de un método llama a otro método de la misma instancia; en un monitor, eso es una re-entrada
 
 #### Modelo de memoria
 
