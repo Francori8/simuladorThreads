@@ -273,15 +273,6 @@ export default class Hilo {
     );
   }
 
-  evaluar(string) {
-    if (this.memoriaLocal.hayVariable(string)) return this.memoriaLocal.verValor(string);
-    return eval(string);
-  }
-
-  declararLocal(string, fmemoria) {
-    fmemoria(string, this.memoriaLocal);
-  }
-
   // --- Control de flujo ---
 
   resolverCondicional(valor) {

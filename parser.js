@@ -7,17 +7,17 @@ import { Clase } from "./clase.js";
 import { Monitor } from "./monitor.js";
 import {
   Sumar, Restar, Multiplicar, Dividir, Modulo,
-  Imprimir, ValorFijo, Literal, ListaLiteral, AccesoMetodo,
+  Imprimir, Literal, ListaLiteral, AccesoMetodo,
   Escritura, Lectura,
   Igualdad, Desigualdad, FinDeBloque, Condicional, Else,
-  DeclaracionVariableLocal, InicializarLocal,
+  InicializarLocal,
   While, Mayor, MayorOIgual, Menor, MenorOIgual,
   YLogico, OLogico, Repeat, For, ForEach,
   LecturaIndexada, EscrituraIndexada, Maximo, Negacion, GetId, GetIndex,
   LlamadaFuncion, LlamadaMetodo, NuevaInstancia, LecturaThis, Return,
   Acquire, Release,
-  EntradaMonitor, SalidaMonitor, Wait, Notify, NotifyAll, LecturaCondicion,
-  Send, Receive, NuevoCanal, NuevoRequest, LecturaCampo, EscrituraCampo,
+  EntradaMonitor, Wait, Notify, NotifyAll, LecturaCondicion,
+  Send, Receive, NuevoCanal, NuevoRequest, EscrituraCampo,
   LanzarThreads, Sleep,
 } from "./instrucciones.js";
 import { Canal } from "./canal.js";
@@ -202,10 +202,6 @@ class Parser {
     return type === TK.TYPE_INT || type === TK.TYPE_BOOL ||
            type === TK.TYPE_STRING || type === TK.TYPE_LIST ||
            type === TK.TYPE_SEMAPHORE || type === TK.TYPE_CHANNEL;
-  }
-
-  isSemaphoreType() {
-    return this.check(TK.TYPE_SEMAPHORE);
   }
 
   // ── Top-level ──────────────────────────────────────────────────────────────
@@ -1234,22 +1230,3 @@ export function parsear(textoRaw, mem, consola, limiteRepeticiones) {
   return hilos;
 }
 
-// Mantenida para compatibilidad con DeclaracionVariableLocal
-export function manejarMemoria(string, mem) {
-  if (string.startsWith("Int")) {
-    const vari = string.substring(3).replace(";", "").split("=");
-    mem.agregarVariable(vari[0], parseInt(vari[1]));
-  }
-  if (string.startsWith("String")) {
-    const vari = string.substring(6).replace(";", "").split("=");
-    mem.agregarVariable(vari[0], vari[1]);
-  }
-  if (string.startsWith("Bool")) {
-    const vari = string.substring(4).replace(";", "").split("=");
-    mem.agregarVariable(vari[0], vari[1] === "true");
-  }
-  if (string.startsWith("List")) {
-    const vari = string.substring(4).replace(";", "").split("=");
-    mem.agregarVariable(vari[0], eval(vari[1]));
-  }
-}

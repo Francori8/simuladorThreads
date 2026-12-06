@@ -175,21 +175,6 @@ export class Escritura extends Instruccion {
   toString() { return `${this.nombre} = ${this.valor.toString()}`; }
 }
 
-export class DeclaracionVariableLocal extends Instruccion {
-  constructor(string, funcionAMemoria) {
-    super();
-    this.escritura = string;
-    this.funcion = funcionAMemoria;
-  }
-
-  resolver(hilo) {
-    hilo.declararLocal(this.escritura, this.funcion);
-    this.resuelto = true;
-  }
-
-  toString() { return `local ${this.escritura}`; }
-}
-
 export class InicializarLocal extends Instruccion {
   constructor(nombre, expresion) {
     super();
@@ -212,21 +197,6 @@ export class InicializarLocal extends Instruccion {
   }
 
   toString() { return `local ${this.nombre} = ${this.expresion}`; }
-}
-
-export class ValorFijo extends Instruccion {
-  constructor(valor) {
-    super();
-    this.valor = valor;
-  }
-
-  resolver(hilo) {
-    this.resultado = hilo.evaluar(this.valor);
-    this.resuelto = true;
-  }
-
-  resolverPuro() { return this.resultado; }
-  toString() { return `${this.valor}`; }
 }
 
 // --- Instrucciones de control ---
@@ -1065,21 +1035,6 @@ export class EntradaMonitor extends Instruccion {
   toString() { return `[EntradaMonitor]`; }
 }
 
-// Libera el lock del monitor al salir del método.
-export class SalidaMonitor extends Instruccion {
-  constructor(instanciaMonitor) {
-    super();
-    this.instanciaMonitor = instanciaMonitor; // referencia directa a InstanciaMonitor
-  }
-
-  resolver(hilo) {
-    this.instanciaMonitor.liberarLock(hilo);
-    this.resuelto = true;
-  }
-
-  toString() { return `[SalidaMonitor]`; }
-}
-
 // wait() — suelta el lock y encola el thread en la variable de condición.
 // Cuando lo notifican compite por el lock con los demás; la instrucción
 // termina recién cuando lo recupera.
@@ -1308,31 +1263,6 @@ export class NuevoRequest extends Instruccion {
   }
   resolverPuro() { return this.resultado; }
   toString() { return `new Request()`; }
-}
-
-// r.campo — lectura de campo de un Request
-export class LecturaCampo extends Instruccion {
-  constructor(objExpr, campo) {
-    super();
-    this.objExpr = objExpr;
-    this.campo   = campo;
-  }
-
-  reiniciar() {
-    super.reiniciar();
-    this.objExpr.reiniciar();
-  }
-
-  resolver(hilo) {
-    if (!this.objExpr.estaResuelto()) { this.objExpr.resolver(hilo); return; }
-    const obj = this.objExpr.resolverPuro();
-    this.resultado = obj.getCampo(this.campo);
-    hilo.informar("Lectura", `${this.objExpr}.${this.campo} : ${this.resultado}`);
-    this.resuelto = true;
-  }
-
-  resolverPuro() { return this.resultado; }
-  toString() { return `${this.objExpr}.${this.campo}`; }
 }
 
 // r.campo = expr — escritura de campo de un Request

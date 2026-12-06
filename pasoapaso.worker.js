@@ -1,4 +1,3 @@
-import Simulador from "./simulador.js";
 import { parsear } from "./parser.js";
 import Memoria from "./memoria.js";
 import EstadoGlobal from "./estadoGlobal.js";
@@ -30,7 +29,6 @@ self.onmessage = ({ data }) => {
     case "pausa":     pausar();        break;
     case "manual":    activarModoManual(); break;
     case "velocidad": setVelocidad(data.idx); break;
-    case "cancelar":  cancelar();      break;
   }
 };
 
@@ -178,14 +176,6 @@ function setVelocidad(idx) {
     clearTimeout(timeoutId);
     scheduleProximo();
   }
-}
-
-function cancelar() {
-  clearTimeout(timeoutId);
-  generador    = null;
-  estadoGlobal = null;
-  mem          = null;
-  modoActual   = "terminado";
 }
 
 function scheduleProximo() {

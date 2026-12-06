@@ -16,10 +16,6 @@ export class VariableCondicion {
     this.cola   = []; // FIFO de { hilo, instruccionWait }
   }
 
-  hayEsperando() {
-    return this.cola.length > 0;
-  }
-
   // El thread se encola y queda bloqueado
   encolar(hilo, instruccionWait) {
     hilo.dependencias.escribir(this);
@@ -192,10 +188,6 @@ export class InstanciaMonitor {
     const vc = this.variablesCondicion[nombre];
     if (!vc) throw ErrorSimulador.runtime(`Variable de condición "${nombre}" no existe en ${this.nombreMonitor}`);
     return vc;
-  }
-
-  getCondicionDefault() {
-    return this.variablesCondicion["_default"];
   }
 
   toString(profundidad = 0) {
