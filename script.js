@@ -122,8 +122,12 @@ function cargar() {
     );
     tourAlAparecer("#pap-threads .pap-thread-card", PASOS_TOUR_PASOAPASO, "tour-pasoapaso-visto");
   });
-  $("#btn-copiar-traza").addEventListener("click", () => {
-    navigator.clipboard.writeText(ultimaTrazaTexto);
+  $("#btn-copiar-traza").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(ultimaTrazaTexto);
+    } catch {
+      mostrarAviso("No se pudo copiar al portapapeles (el navegador no dio permiso).");
+    }
   });
   $("#btn-verificar").addEventListener("click", () => {
     iniciarVerificacion($("#codigo").value, limiteDeRepeticionesActual());
@@ -172,7 +176,13 @@ function cargar() {
   const textoOriginalBtnCompartir = btnCompartir.textContent;
   btnCompartir.addEventListener("click", async () => {
     const link = await generarLinkCompartir($("#codigo").value);
-    await navigator.clipboard.writeText(link);
+    try {
+      await navigator.clipboard.writeText(link);
+    } catch {
+      // Sin permiso de portapapeles: mostrar el link para copiarlo a mano
+      mostrarAviso(`No se pudo copiar al portapapeles. Copiá este link:\n${link}`);
+      return;
+    }
     btnCompartir.textContent = "¡Copiado!";
     setTimeout(() => { btnCompartir.textContent = textoOriginalBtnCompartir; }, 1500);
   });
@@ -388,6 +398,7 @@ function iniciarComparacion() {
     workerActual.terminate();
     workerActual = null;
   }
+  cerrarModoStepByStep(); // si Paso a paso estaba abierto, quedaban los dos paneles encimados
   ocultarError();
 
   $("main").hidden = true;

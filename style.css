@@ -321,8 +321,18 @@ main[hidden] {
   border-bottom: 1px solid var(--color-fondo-2);
 }
 
+/* Ocultos a la vista pero no al teclado (con display: none no se podían enfocar) */
 #panel-vistas-switch input[type="checkbox"] {
-  display: none;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+#panel-vistas-switch input[type="checkbox"]:focus-visible + label {
+  outline: 2px solid var(--color-azul);
+  outline-offset: 2px;
 }
 
 #panel-vistas-switch label {
