@@ -45,7 +45,7 @@ const PASOS_TOUR = [
   {
     selector: "#porcentaje",
     titulo: "Probabilidad de cambio de thread",
-    texto: "Controla qué tan seguido el scheduler cambia de thread: más interleaving o más ejecución secuencial.",
+    texto: "Probabilidad de cambiar de thread en cada paso: en 0 cada thread corre hasta terminar o bloquearse; más arriba, más interleaving (y más race conditions visibles).",
     posicion: "bottom",
   },
 ];

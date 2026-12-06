@@ -65,10 +65,6 @@ export default class EstadoGlobal {
     throw ErrorSimulador.runtime(`Deadlock: todos los threads están bloqueados y ninguno puede avanzar.\nThreads bloqueados: ${bloqueados}`);
   }
 
-  sortearSuerte() {
-    this.threads.sort(() => Math.random() - this.probabilidad);
-  }
-
   // Ejecución completa: el mismo bucle que resolverGen, consumido de corrido.
   resolver() {
     const generador = this.resolverGen();
@@ -92,6 +88,7 @@ export default class EstadoGlobal {
         // Un turno va de una pausa a la siguiente: un micro-paso, o toda una función atomic
         if (pausa) elegido.dependencias.reiniciarTurno();
         elegido.ejecutarPaso();
+        this.ultimoEnCorrer = elegido;
         continue;
       }
 
@@ -108,7 +105,7 @@ export default class EstadoGlobal {
 
   // Thread que da el próximo paso, o null si no hay ninguno preparado.
   // Prioridad: el que está en atomic, después el forzado (modo manual /
-  // Explorador), y si no, el primero preparado tras el sorteo.
+  // Explorador), y si no, lo que decida el scheduler (ver sortear).
   elegirSiguiente() {
     const enAtomic = this.threads.find(th => th.estaPreparado() && th.estaEnAtomic());
     if (enAtomic) return enAtomic;
@@ -118,8 +115,24 @@ export default class EstadoGlobal {
       elegido = this.threads.find(th => th.id === this.threadIdForzado && th.estaPreparado()) ?? null;
       this.threadIdForzado = null;
     }
-    if (!elegido && !this.modoManual) this.sortearSuerte();
-    return elegido ?? this.threadPreparados()[0] ?? null;
+    if (elegido) return elegido;
+    const preparados = this.threadPreparados();
+    if (preparados.length === 0) return null;
+    return this.modoManual ? preparados[0] : this.sortear(preparados);
+  }
+
+  // Scheduler de Ejecutar y Paso a paso: en cada paso, con probabilidad
+  // `this.probabilidad` cambia a otro thread preparado elegido al azar, y si
+  // no sigue con el mismo. En 0, cada thread corre hasta bloquearse o
+  // terminar; en 1, cambia de thread en cada paso. Cuando el que venía
+  // corriendo no puede seguir, elige al azar entre los preparados (en 0, el
+  // primero, así esa ejecución es siempre la misma).
+  sortear(preparados) {
+    const azar = (lista) => lista[Math.floor(Math.random() * lista.length)];
+    const actual = preparados.includes(this.ultimoEnCorrer) ? this.ultimoEnCorrer : null;
+    if (!actual) return this.probabilidad === 0 ? preparados[0] : azar(preparados);
+    const otros = preparados.filter(th => th !== actual);
+    return otros.length > 0 && Math.random() < this.probabilidad ? azar(otros) : actual;
   }
 
   estaEnAtomic() {

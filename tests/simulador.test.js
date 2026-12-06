@@ -614,6 +614,39 @@ test("getIndex() es la posición del thread entre los N de su Thread(N), tambié
   assert.deepEqual(consola, [0, 0, 1]);
 });
 
+test("scheduler: con probabilidad 0 cada thread corre hasta terminar; con 1 se intercalan todos", () => {
+  const codigo = `
+    Thread(3){
+      repeat(5){
+        print(getId())
+      }
+    }
+  `;
+  assert.equal(correr(codigo, { probabilidad: 0 }).consola.join(""), "000001111122222");
+  // Con 1 cambia de thread en cada paso: ninguno espera a que los demás terminen
+  // (antes, con el máximo, el thread del medio no corría hasta el final)
+  for (let i = 0; i < 20; i++) {
+    const salida = correr(codigo, { probabilidad: 1 }).consola.join("");
+    for (const id of ["0", "1", "2"]) {
+      assert.ok(salida.indexOf(id) < 6, `el thread ${id} tendría que imprimir entre los primeros (${salida})`);
+    }
+  }
+});
+
+test("scheduler: con la probabilidad por defecto (1/6) la race condition aparece a veces, no siempre ni nunca", () => {
+  const resultados = new Set();
+  for (let i = 0; i < 200; i++) {
+    const { sim } = correr(`
+      global Int n = 0
+      Thread(2){
+        n = n + 1
+      }
+    `, { probabilidad: 1 / 6 });
+    resultados.add(sim.mem.verValor("n"));
+  }
+  assert.deepEqual([...resultados].sort(), [1, 2]);
+});
+
 // El parser ya no ignora en silencio lo que no entiende: cada uno de estos
 // casos antes daba null, se salteaba o se truncaba sin avisar.
 const esErrorDeSintaxis = (patron) => (err) => {

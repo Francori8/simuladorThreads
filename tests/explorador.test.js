@@ -5,9 +5,8 @@ import ejemplos from "../ejemplo.js";
 
 // Etapa 1, tarea 1: validar que ejecutarSecuencia([]) (sin forzar nada, toma
 // siempre el primer thread preparado) da un resultado determinista y
-// coherente — no se compara contra Simulador porque éste usa sorteo
-// aleatorio incluso con probabilidad 0 (Math.random() sigue interviniendo en
-// sortearSuerte). Lo que importa acá es que dos corridas con la misma
+// coherente — no se compara contra Simulador, que sortea qué thread corre
+// (salvo con probabilidad 0). Lo que importa acá es que dos corridas con la misma
 // secuencia (vacía) dan siempre el mismo resultado, y que forzar una
 // secuencia explícita cambia el resultado de forma predecible.
 

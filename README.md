@@ -6,7 +6,7 @@ Simulador interactivo de concurrencia para uso educativo. Permite escribir pseud
 
 El objetivo es hacer visible lo que normalmente es invisible: el scheduler puede interrumpir un thread en cualquier punto entre instrucciones. Cada instrucción es atómica por sí sola (una lectura, una escritura, una operación), pero no las secuencias. La traza de ejecución muestra paso a paso qué hizo cada thread, en qué orden, y sobre qué valor operó.
 
-El slider de **probabilidad** controla el sesgo del scheduler: en 0 tiende a mantener el mismo thread corriendo (más secuencial), en el máximo cambia de thread con más frecuencia (más interleaving).
+El slider de **probabilidad** es la probabilidad de que el scheduler cambie de thread en cada paso (eligiendo otro thread preparado al azar). En 0 cada thread corre hasta bloquearse o terminar (ejecución secuencial); en el máximo cambia de thread en cada paso. Arranca en el primer nivel (1/6): con dos threads incrementando la misma variable sin sincronizar, la pérdida de escritura aparece en alrededor de 4 de cada 10 ejecuciones.
 
 ---
 
