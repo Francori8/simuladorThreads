@@ -1,5 +1,8 @@
+import { nuevoIdRecurso } from "./dependencias.js";
+
 export default class Memoria{
     constructor(){
+        this.idRecurso = nuevoIdRecurso() // la de una instancia es un recurso compartible
         this.contenido = []
     }
 

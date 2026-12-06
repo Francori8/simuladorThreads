@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import Explorador from "../explorador.js";
+import ejemplos from "../ejemplo.js";
 
 // Etapa 1, tarea 1: validar que ejecutarSecuencia([]) (sin forzar nada, toma
 // siempre el primer thread preparado) da un resultado determinista y
@@ -164,6 +165,119 @@ test("la secuencia de cada deadlock encontrado lo reproduce exactamente", () => 
   }
 });
 
+// Valores finales posibles de una variable global, ordenados
+const valoresDe = (r, nombre) => [...(r.valoresPorVariable[nombre]?.keys() ?? [])].sort();
+
+// Casos donde un acceso compartido no se registraba y Verificar perdía
+// resultados (comparados contra una exploración de fuerza bruta sin poda).
+
+test("explorar() ve que un hijo puede correr antes de que su padre termine (y lo corte)", () => {
+  const r = new Explorador(`
+    global Int x = 0
+    Thread(1, 'Padre'){
+      Thread(1, 'Hijo'){
+        x = 1
+      }
+    }
+  `).explorar();
+  assert.equal(r.truncado, false);
+  assert.deepEqual(valoresDe(r, "x"), ["0", "1"]);
+});
+
+test("explorar() ve el choque entre leer una lista entera y escribir uno de sus elementos", () => {
+  const r = new Explorador(`
+    global List l = [0, 0]
+    global Int s = -1
+    Thread(1, 'A'){
+      l[0] = 5
+    }
+    Thread(1, 'B'){
+      s = l.sum()
+    }
+  `).explorar();
+  assert.deepEqual(valoresDe(r, "s"), ["0", "5"]);
+});
+
+test("explorar() ve los atributos de un objeto compartido aunque cada thread lo tenga en una variable local", () => {
+  const r = new Explorador(`
+    class Caja {
+      local Int v = 0
+      function sumar() {
+        v = v + 1
+      }
+      function valor() {
+        return v
+      }
+    }
+    global Channel c = new Channel()
+    global Channel fin = new Channel()
+    global Int total = -1
+    Thread(1, 'A'){
+      local Caja k = new Caja()
+      c.send(k)
+      k.sumar()
+      fin.receive()
+      total = k.valor()
+    }
+    Thread(1, 'B'){
+      local k = c.receive()
+      k.sumar()
+      fin.send(1)
+    }
+  `).explorar();
+  assert.equal(r.truncado, false);
+  assert.deepEqual(valoresDe(r, "total"), ["1", "2"]);
+});
+
+test("explorar() trata una función atomic como un solo paso con todos sus accesos", () => {
+  const r = new Explorador(`
+    global Int x = 0
+    global Int y = -1
+    atomic function inc() {
+      x = x + 1
+      x = x + 1
+    }
+    Thread(1, 'A'){
+      inc()
+    }
+    Thread(1, 'B'){
+      y = x
+    }
+  `).explorar();
+  assert.deepEqual(valoresDe(r, "y"), ["0", "2"], "y ve x antes o después de inc(), nunca a la mitad");
+});
+
+test("explorar() ve los campos de un Request compartido por canal", () => {
+  const r = new Explorador(`
+    global Channel c = new Channel()
+    global Int visto = -1
+    Thread(1, 'A'){
+      local r = new Request()
+      r.v = 1
+      c.send(r)
+      r.v = 2
+    }
+    Thread(1, 'B'){
+      local r = c.receive()
+      visto = r.v
+    }
+  `).explorar();
+  assert.deepEqual(valoresDe(r, "visto"), ["1", "2"]);
+});
+
+test("explorar() verifica Filósofos con 5 threads de forma exhaustiva", () => {
+  // Ejemplos reales del catálogo: a3 (todos toman primero el tenedor izquierdo:
+  // espera circular) y a4 (el último toma primero el derecho: no hay deadlock).
+  // Antes de DPOR con sleep sets no terminaban ni en 100.000 caminos.
+  const texto = (id) => ejemplos.flatMap(c => c.ejemplos).find(e => e.id === id).texto;
+  const conDeadlock = new Explorador(texto("a3")).explorar();
+  assert.equal(conDeadlock.truncado, false);
+  assert.ok(conDeadlock.deadlocks.length > 0, "a3 tiene un camino en deadlock");
+  const sinDeadlock = new Explorador(texto("a4")).explorar();
+  assert.equal(sinDeadlock.truncado, false);
+  assert.equal(sinDeadlock.deadlocks.length, 0, "a4 no tiene ningún camino en deadlock");
+});
+
 test("las ramas parten exactamente de la bifurcación, contando los pasos sin elección", () => {
   // Con semáforos hay tramos con un solo thread preparado entre el final de
   // la secuencia forzada y la bifurcación. Si la rama hija agregara su elección
@@ -297,11 +411,3 @@ Thread(2){
   const valoresN = [...r.valoresPorVariable["n"].keys()].sort();
   assert.deepEqual(valoresN, ["1", "2"]);
 });
-
-// Nota: los ejemplos "Filósofos" de ejemplo.js (5 threads, array de
-// semáforos con índice calculado en runtime) se probaron manualmente contra
-// este explorador y quedaron fuera de la Etapa 2 — no completan en tiempo
-// razonable ni siquiera reducidos a 2-3 threads (ver "Model checking" en
-// este README para las cifras medidas). No se agrega un test que fuerce ese
-// caso porque tardaría minutos y no aportaría una aserción distinta de las
-// ya cubiertas arriba con semáforos nombrados directamente.

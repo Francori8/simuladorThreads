@@ -1,6 +1,7 @@
 import Memoria, { formatearAtributos } from "./memoria.js";
 import { Instancia } from "./clase.js";
 import { ErrorSimulador } from "./errores.js";
+import { nuevoIdRecurso } from "./dependencias.js";
 
 /**
  * Cola FIFO de threads bloqueados en una variable de condición.
@@ -10,6 +11,7 @@ import { ErrorSimulador } from "./errores.js";
  */
 export class VariableCondicion {
   constructor(nombre) {
+    this.idRecurso = nuevoIdRecurso();
     this.nombre = nombre;
     this.cola   = []; // FIFO de { hilo, instruccionWait }
   }
@@ -20,7 +22,7 @@ export class VariableCondicion {
 
   // El thread se encola y queda bloqueado
   encolar(hilo, instruccionWait) {
-    hilo.dependencias.registrar("obj", this);
+    hilo.dependencias.escribir(this);
     this.cola.push({ hilo, instruccionWait });
     hilo.bloquearEnCondicion(instruccionWait);
   }
@@ -29,7 +31,7 @@ export class VariableCondicion {
   // `hiloLlamador`: quien ejecuta notify() — es quien tocó esta variable de
   // condición en este paso; el hilo desencolado la toca recién en el suyo.
   notificarUno(instanciaMonitor, hiloLlamador) {
-    hiloLlamador.dependencias.registrar("obj", this);
+    hiloLlamador.dependencias.escribir(this);
     if (this.cola.length === 0) return;
     const { hilo, instruccionWait } = this.cola.shift();
     instanciaMonitor.competirPorLock(hilo, instruccionWait);
@@ -37,7 +39,7 @@ export class VariableCondicion {
 
   // Desencola todos y los pone a competir por el lock
   notificarTodos(instanciaMonitor, hiloLlamador) {
-    hiloLlamador.dependencias.registrar("obj", this);
+    hiloLlamador.dependencias.escribir(this);
     while (this.cola.length > 0) {
       const { hilo, instruccionWait } = this.cola.shift();
       instanciaMonitor.competirPorLock(hilo, instruccionWait);
@@ -106,6 +108,7 @@ export class Monitor {
  */
 export class InstanciaMonitor {
   constructor(nombreMonitor, memoriaInstancia, variablesCondicion) {
+    this.idRecurso          = nuevoIdRecurso();
     this.nombreMonitor      = nombreMonitor;
     this.memoriaInstancia   = memoriaInstancia;
     this.variablesCondicion = variablesCondicion;
@@ -118,7 +121,7 @@ export class InstanciaMonitor {
   // Si el mismo hilo ya lo tiene (re-entrada), incrementa profundidad y devuelve true.
   // Si está ocupado por otro, encola el thread y devuelve false.
   intentarTomarLock(hilo, instruccionEntrada) {
-    hilo.dependencias.registrar("obj", this);
+    hilo.dependencias.escribir(this);
     if (this.lock === null) {
       this.lock = hilo;
       this.profundidad = 1;
@@ -139,7 +142,7 @@ export class InstanciaMonitor {
 
   // Libera un nivel de re-entrada. Solo suelta el lock cuando profundidad llega a 0.
   liberarLock(hilo) {
-    hilo.dependencias.registrar("obj", this);
+    hilo.dependencias.escribir(this);
     if (this.lock !== hilo) return; // seguridad
     this.profundidad--;
     if (this.profundidad > 0) {

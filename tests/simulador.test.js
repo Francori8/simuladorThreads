@@ -266,6 +266,21 @@ test("listas: acceso e indexado dentro de rango funciona", () => {
   assert.deepEqual(consola, [1, 3]);
 });
 
+test("listas: leer un elemento de una lista global no la copia como local (después se ve el valor actual)", () => {
+  // Antes, l[0] dejaba una copia local de l: print(l) mostraba esa copia vieja
+  // y no las escrituras posteriores, propias ni de otros threads.
+  const { consola } = correr(`
+    global List l = [0, 0]
+    Thread(1){
+      local Int a = l[0]
+      l[1] = 5
+      print(l)
+      print(l.length)
+    }
+  `);
+  assert.deepEqual(consola.map(String), ["0,5", "2"]);
+});
+
 test("listas: acceso fuera de rango lanza un ErrorSimulador de tipo runtime", () => {
   assert.throws(
     () => correr(`

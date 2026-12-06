@@ -4,7 +4,7 @@ import { Semaphore } from "./semaforo.js";
 import { ErrorSimulador } from "./errores.js";
 import { Instancia } from "./clase.js";
 import { InstanciaMonitor } from "./monitor.js";
-import RegistroDependencias from "./dependencias.js";
+import RegistroDependencias, { nuevoIdRecurso } from "./dependencias.js";
 
 function esSemaforo(valor) {
   return valor instanceof Semaphore || Array.isArray(valor) && valor[0] instanceof Semaphore;
@@ -31,6 +31,8 @@ export default class Hilo {
     // checking") para decidir qué elecciones de scheduler son independientes.
     // No participa de la ejecución del pseudocódigo.
     this.dependencias = new RegistroDependencias();
+    this.idRecurso = nuevoIdRecurso(); // su "vida" es un recurso: el padre la corta al terminar
+    this.pasosEjecutados = 0; // el Explorador lo usa para saber qué thread corrió en cada turno
   }
 
   // Crea un hilo hijo que hereda el contexto del proceso padre:
@@ -102,7 +104,9 @@ export default class Hilo {
   // Da un micro-paso de este hilo. Quién sigue lo decide el bucle de
   // EstadoGlobal.resolverGen(), no este método.
   ejecutarPaso() {
-    this.dependencias.reiniciarPaso();
+    this.pasosEjecutados++;
+    // Un hilo hijo depende de seguir vivo: su padre lo termina al terminar (terminarHilosHijos)
+    if (this.padre) this.dependencias.leer(this);
     if (!this.proximaInstruccion.estaResuelto()) {
       this.proximaInstruccion.resolver(this);
     }
@@ -203,6 +207,8 @@ export default class Hilo {
         if (!esSemaforo(valor)) {
           this.informar("Lectura", `instancia.${nombre} : ${valor}`);
         }
+        // La instancia puede estar compartida (global, o pasada por un canal)
+        this.dependencias.leer(instMem, nombre);
         return valor;
       } else if (this._memoriaContextoPadre && this._memoriaContextoPadre.hayVariable(nombre)) {
         valor = this._memoriaContextoPadre.verValor(nombre);
@@ -220,11 +226,8 @@ export default class Hilo {
     }
     if (!esSemaforo(valor)) {
       this.informar("Lectura", `${scope}.${nombre} : ${valor}`);
-      // Un semáforo (o array de semáforos) se trackea por identidad de objeto
-      // en Semaphore.acquire()/release(), no acá — leer la referencia en sí no
-      // es una operación observable entre threads, solo lo es acquire/release.
-      if (scope === "global") this.dependencias.registrar("var", nombre);
     }
+    if (scope === "global") this.dependencias.leer(nombre);
     return valor;
   }
 
@@ -237,6 +240,7 @@ export default class Hilo {
       const instMem = this._memoriaInstanciaActiva();
       if (instMem && instMem.hayVariable(nombre)) {
         this.informar("Escritura", `instancia.${nombre} : ${valor}`);
+        this.dependencias.escribir(instMem, nombre);
         instMem.agregarVariable(nombre, valor);
       } else if (this._memoriaContextoPadre && this._memoriaContextoPadre.hayVariable(nombre)) {
         this._memoriaContextoPadre.agregarVariable(nombre, valor);
@@ -249,7 +253,7 @@ export default class Hilo {
           ? valor.toString()
           : valor;
         this.informar("Escritura", `global.${nombre} : ${valor}`, { scope: "global", nombre, valor: valorHistorial });
-        this.dependencias.registrar("var", nombre);
+        this.dependencias.escribir(nombre);
         this.memoriaCompartida.agregarVariable(nombre, valor);
       } else {
         this.memoriaLocal.agregarVariable(nombre, valor);
@@ -288,11 +292,9 @@ export default class Hilo {
 
   leerIndexado(nombre, indice) {
     let arr;
-    if (this.memoriaCompartida.hayVariable(nombre)) {
+    const esGlobal = this.memoriaCompartida.hayVariable(nombre);
+    if (esGlobal) {
       arr = this.memoriaCompartida.verValor(nombre);
-      if (!esSemaforo(arr)) {
-        this.memoriaLocal.agregarVariable(nombre, [...arr]);
-      }
     } else if (this.memoriaLocal.hayVariable(nombre)) {
       arr = this.memoriaLocal.verValor(nombre);
     } else {
@@ -319,11 +321,9 @@ export default class Hilo {
     const valor = arr[indice];
     if (!esSemaforo(valor)) {
       this.informar("Lectura[]", `${nombre}[${indice}] : ${valor}`);
-      // Solo si el array vive en memoria global: local es propio del thread,
-      // no observable por otros. Los semáforos se trackean aparte por
-      // identidad de objeto en Semaphore.acquire()/release().
-      if (this.memoriaCompartida.hayVariable(nombre)) this.dependencias.registrar("var", `${nombre}[${indice}]`);
     }
+    // Solo si la lista es global: una local es propia del thread
+    if (esGlobal) this.dependencias.leer(nombre, indice);
     return valor;
   }
 
@@ -332,7 +332,7 @@ export default class Hilo {
       const arr = [...this.memoriaCompartida.verValor(nombre)];
       arr[indice] = valor;
       this.informar("Escritura[]", `global.${nombre}[${indice}] : ${valor}`);
-      this.dependencias.registrar("var", `${nombre}[${indice}]`);
+      this.dependencias.escribir(nombre, indice);
       this.memoriaCompartida.agregarVariable(nombre, arr);
     } else {
       const arr = [...this.memoriaLocal.verValor(nombre)];

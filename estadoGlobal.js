@@ -86,10 +86,13 @@ export default class EstadoGlobal {
   *resolverGen() {
     this.threads.forEach(th => th.setEstadoGlobal(this));
     while (true) {
-      if (!this.estaEnAtomic()) yield; // pausa acá — el worker inyecta threadIdForzado antes del next()
+      const pausa = !this.estaEnAtomic();
+      if (pausa) yield; // pausa acá — el worker inyecta threadIdForzado antes del next()
 
       const elegido = this.elegirSiguiente();
       if (elegido) {
+        // Un turno va de una pausa a la siguiente: un micro-paso, o toda una función atomic
+        if (pausa) elegido.dependencias.reiniciarTurno();
         elegido.ejecutarPaso();
         continue;
       }
@@ -147,13 +150,19 @@ export default class EstadoGlobal {
     hijo.setEstadoGlobal(this);
   }
 
-  terminarHilosHijos(padre) {
+  // `quienTermina`: el hilo cuyo final dispara esto (también corta a los nietos);
+  // en su turno queda registrado que decidió la vida de cada hijo.
+  terminarHilosHijos(padre, quienTermina = padre) {
     this.threads.forEach(th => {
-      if (th.padre === padre && th.estaPreparado()) {
+      if (th.padre !== padre) return;
+      // Lo corte o no (si ya terminó), el final del padre decide si el hijo
+      // sigue vivo: choca con los pasos del hijo, que podrían no haber pasado
+      quienTermina.dependencias.escribir(th);
+      if (th.estaPreparado()) {
         th.preparado = false;
         th.bloqueado = false;
         th.informar("Terminado", `padre ${padre.nombre} terminó`);
-        this.terminarHilosHijos(th);
+        this.terminarHilosHijos(th, quienTermina);
       }
     });
   }

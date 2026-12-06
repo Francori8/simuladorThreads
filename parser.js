@@ -643,11 +643,11 @@ class Parser {
     // Wrapeamos en "Thread(1){ <bloque> }" para poder parsearlo como programa completo
     const instruccionesFn = () => {
       const wrapper = `Thread(1){\n${textoBloque}\n}`;
-      const tk2 = new Lexer(wrapper).tokenize();
+      const tk2 = tokenizar(wrapper);
       const fc2 = {}, cl2 = {}, mo2 = {};
       // Heredar definiciones de clases/monitores/funciones del contexto actual
       if (textoRaw) {
-        const tkCtx = new Lexer(textoRaw).tokenize();
+        const tkCtx = tokenizar(textoRaw);
         new Parser(tkCtx, mem, consola, limite, fc2, cl2, mo2, textoRaw).parseProgram();
       }
       const p2 = new Parser(tk2, mem, consola, limite, fc2, cl2, mo2, textoRaw);
@@ -1097,9 +1097,24 @@ class Parser {
 
 // ─── API pública ──────────────────────────────────────────────────────────────
 
+// El mismo texto se tokeniza muchas veces: una por hilo en cada parseo (para
+// darle a cada uno instrucciones propias), y el Explorador re-parsea en cada
+// ejecución. Tokenizar es lo más caro de parsear, y el parser solo lee los
+// tokens, así que se reusan.
+const tokensPorTexto = new Map();
+function tokenizar(texto) {
+  let tokens = tokensPorTexto.get(texto);
+  if (!tokens) {
+    if (tokensPorTexto.size >= 32) tokensPorTexto.clear();
+    tokens = new Lexer(texto).tokenize();
+    tokensPorTexto.set(texto, tokens);
+  }
+  return tokens;
+}
+
 export function parsear(textoRaw, mem, consola, limiteRepeticiones) {
   // Primera pasada: obtener globals, threads, funciones y clases
-  const tokens    = new Lexer(textoRaw).tokenize();
+  const tokens    = tokenizar(textoRaw);
   const funciones = {};
   const clases    = {};
   const monitores = {};
@@ -1121,7 +1136,7 @@ export function parsear(textoRaw, mem, consola, limiteRepeticiones) {
     // process Nombre(c1, c2) { ... } — 1 hilo, canales inyectados como locales
     if (threadDef.tipo === 'process') {
       const { nombre, params } = threadDef;
-      const tokensCopia    = new Lexer(textoRaw).tokenize();
+      const tokensCopia    = tokenizar(textoRaw);
       const funcionesCopia = {};
       const clasesCopia    = {};
       const monitoresCopia = {};
@@ -1156,7 +1171,7 @@ export function parsear(textoRaw, mem, consola, limiteRepeticiones) {
       // Re-parsear por cada hilo para que cada uno tenga sus propias
       // instancias de instrucción y no compartan estado (resuelto, resultado, etc.)
       // Tanto funciones como clases se re-parsean: sus instrucciones son estado mutable.
-      const tokensCopia    = new Lexer(textoRaw).tokenize();
+      const tokensCopia    = tokenizar(textoRaw);
       const funcionesCopia  = {};
       const clasesCopia     = {};
       const monitoresCopia  = {};

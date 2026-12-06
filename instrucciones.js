@@ -706,6 +706,7 @@ export class AccesoMetodo extends Instruccion {
     const args = this.argsExprs.map(a => a.resolverPuro());
     // Acceso a campo de Request
     if (obj instanceof Request) {
+      hilo.dependencias.leer(obj, this.metodo); // un Request puede compartirse por canal
       this.resultado = obj.getCampo(this.metodo);
       hilo.informar("Lectura", `${this.objetoExpr}.${this.metodo} : ${this.resultado}`);
       this.resuelto = true;
@@ -1103,6 +1104,7 @@ export class Wait extends Instruccion {
     const instMonitor   = hilo.getMonitorActivo();
     hilo.informar("Wait", `esperando en condición`);
     // Soltar el lock antes de encolar
+    hilo.dependencias.escribir(instMonitor);
     instMonitor.lock = null;
     // Despertar a un thread que esperaba el lock (si hay)
     if (instMonitor.colaLock.length > 0) {
@@ -1142,6 +1144,7 @@ export class Notify extends Instruccion {
     const vc          = this.condicionExpr.resolverPuro();
     const instMonitor = hilo.getMonitorActivo();
     hilo.informar("Notify", `notificando condición`);
+    hilo.dependencias.escribir(instMonitor); // el notificado pasa a competir por el lock
     vc.notificarUno(instMonitor, hilo);
     this.resuelto = true;
   }
@@ -1169,6 +1172,7 @@ export class NotifyAll extends Instruccion {
     const vc          = this.condicionExpr.resolverPuro();
     const instMonitor = hilo.getMonitorActivo();
     hilo.informar("NotifyAll", `notificando todos`);
+    hilo.dependencias.escribir(instMonitor); // los notificados pasan a competir por el lock
     vc.notificarTodos(instMonitor, hilo);
     this.resuelto = true;
   }
@@ -1352,6 +1356,7 @@ export class EscrituraCampo extends Instruccion {
     if (!this.valorExpr.estaResuelto()) { this.valorExpr.resolver(hilo); return; }
     const obj   = this.objExpr.resolverPuro();
     const valor = this.valorExpr.resolverPuro();
+    hilo.dependencias.escribir(obj, this.campo);
     obj.setCampo(this.campo, valor);
     hilo.informar("Escritura", `${this.objExpr}.${this.campo} = ${valor}`);
     this.resuelto = true;

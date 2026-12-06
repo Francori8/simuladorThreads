@@ -99,7 +99,7 @@ function renderResultado(panel, data) {
     }
     if (huboVariacion) {
       valores.push("");
-      valores.push("(% = proporción de entrelazados posibles, no la probabilidad real del scheduler — que está sesgado a cambiar de thread con menos frecuencia)");
+      valores.push("(% = proporción entre los caminos explorados: cada uno representa a todos los entrelazados equivalentes, así que no es la probabilidad de que pase al ejecutar)");
     }
   }
 
