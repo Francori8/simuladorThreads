@@ -297,6 +297,37 @@ test("explorar() ve todos los órdenes en que los threads pueden ganar el lock d
   assert.deepEqual(valoresDe(r, "m"), [123, 132, 213, 231, 312, 321].map(o => `M(orden: ${o})`));
 });
 
+test("semáforos: el fuerte despierta en orden de llegada y el débil a cualquiera (explorar ve ambos)", () => {
+  // A llega a esperar antes que B (B duerme un paso, L dos: el scheduler solo
+  // cuenta pasos de sleep cuando nadie más puede correr). L libera un permiso;
+  // el que pasa anota que fue primero y libera para el otro.
+  const programa = (fuerte) => `
+    global Semaphore s = new Semaphore(0${fuerte ? ", true" : ""})
+    global Int primero = -1
+    Thread(1, 'A'){
+      s.acquire()
+      if (primero == -1) {
+        primero = 1
+      }
+      s.release()
+    }
+    Thread(1, 'B'){
+      sleep(1)
+      s.acquire()
+      if (primero == -1) {
+        primero = 2
+      }
+      s.release()
+    }
+    Thread(1, 'L'){
+      sleep(2)
+      s.release()
+    }
+  `;
+  assert.deepEqual(valoresDe(new Explorador(programa(true)).explorar(), "primero"), ["1"]);
+  assert.deepEqual(valoresDe(new Explorador(programa(false)).explorar(), "primero"), ["1", "2"]);
+});
+
 test("explorar(): un wait() dentro de una llamada re-entrante no deja ver el monitor a medias", () => {
   // externo() llama a interno(), que espera. Al recuperar el lock vuelve al
   // mismo nivel de re-entrada: externo() sigue con el lock tomado, así que C

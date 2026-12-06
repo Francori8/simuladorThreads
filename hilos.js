@@ -187,14 +187,15 @@ export default class Hilo {
     this.informar("CondEspera", `bloqueado en condición`);
   }
 
-  // Despierta a un thread que esperaba el lock de un monitor. No se lo da: su
-  // instrucción pendiente (entrar al método, o volver de un wait) vuelve a
-  // intentar tomarlo cuando el scheduler lo elija.
-  despertarParaCompetir(instanciaMonitor) {
+  // Despierta a un thread que esperaba un recurso (el lock de un monitor, un
+  // permiso de un semáforo débil) sin dárselo: su instrucción pendiente vuelve
+  // a intentar tomarlo cuando el scheduler lo elija. `recurso`: para la traza.
+  despertarParaCompetir(recurso) {
     this.preparado = true;
     this.bloqueado = false;
     this._pendiente = null;
-    this.informar("Despertado", `compite por el lock de ${instanciaMonitor.nombreMonitor}`);
+    this._acquirePendiente = null;
+    this.informar("Despertado", `compite por ${recurso}`);
   }
 
   leer(nombre) {

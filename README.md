@@ -67,9 +67,9 @@ global Semaphore[] sems = new Semaphore[5](1, true)  // array de 5 semáforos fu
 ```
 
 - `s.acquire()` — pide un permiso. Si hay permisos disponibles (> 0), decrementa y sigue. Si no hay, bloquea el thread.
-- `s.release()` — libera un permiso. Si hay threads bloqueados, hace hand-off directo (sin incrementar). Si no hay, incrementa.
-- **Débil** (default): la estructura de espera es un Set — orden no garantizado al despertar
-- **Fuerte** (`true`): la estructura de espera es una Queue FIFO — despierta al que lleva más tiempo esperando
+- `s.release()` — libera un permiso.
+- **Débil** (default): suma el permiso y despierta a todos los que esperaban, que compiten por él: lo toma el primero que corre y los demás vuelven a esperar. Quién gana lo decide el scheduler (al azar en Ejecutar; Verificar explora a cada uno ganando)
+- **Fuerte** (`true`): cola FIFO — si hay threads esperando, el permiso pasa directo (sin incrementar el contador) al que lleva más tiempo esperando
 - Los semáforos no pueden tener contador negativo
 - El contador no es visible desde el pseudocódigo
 

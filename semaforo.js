@@ -5,46 +5,52 @@ export class Semaphore {
     this.idRecurso = nuevoIdRecurso();
     this.contador  = permisos;
     this.fuerte    = fuerte;
-    this.esperando = fuerte ? [] : new Set();
+    this.esperando = []; // hilos bloqueados en acquire, en orden de llegada
   }
 
   // Intenta adquirir un permiso. Retorna true si ok, false si el hilo queda bloqueado.
+  //
+  // Para el Explorador (ver dependencias.js): en un semáforo débil, dos threads
+  // que se anotan para esperar no chocan entre sí —al liberar se despierta a
+  // todos, el orden de llegada no importa—; en uno fuerte sí, porque arman la cola.
   acquire(hilo, instruccionAcquire) {
-    hilo.dependencias.escribir(this);
     if (this.contador > 0) {
+      hilo.dependencias.escribir(this, "contador");
       this.contador--;
       hilo.informar("Semáforo", `acquire → permisos restantes: ${this.contador}`);
       return true;
     }
-    // Sin permisos: bloquear el hilo y agregarlo a la estructura de espera
     if (this.fuerte) {
+      hilo.dependencias.escribir(this);
       this.esperando.push(hilo);
+      hilo.bloquear(instruccionAcquire); // release le pasa el permiso directo
     } else {
-      this.esperando.add(hilo);
+      hilo.dependencias.leer(this, "contador");
+      hilo.dependencias.escribir(this, `espera ${hilo.id}`);
+      this.esperando.push(hilo);
+      hilo.bloquear(null); // al despertarlo, su acquire vuelve a intentar
     }
-    hilo.bloquear(instruccionAcquire);
     return false;
   }
 
-  // Libera un permiso. Si hay threads esperando, hand-off directo.
+  // Libera un permiso. Fuerte: si hay threads esperando, se lo pasa directo al
+  // que llegó primero (FIFO). Débil: suma el permiso y despierta a todos los
+  // que esperaban para que compitan por él; lo toma el primero que corra y los
+  // demás vuelven a esperar, así que quién gana lo decide el scheduler (al azar
+  // en Ejecutar; Verificar explora a cada uno ganando).
   release(hiloLlamador) {
     hiloLlamador.dependencias.escribir(this);
-    const cantEsperando = this.fuerte ? this.esperando.length : this.esperando.size;
-    if (cantEsperando > 0) {
-      // Hand-off: el permiso va directo al siguiente thread sin incrementar el contador
-      let siguiente;
-      if (this.fuerte) {
-        siguiente = this.esperando.shift();
-      } else {
-        siguiente = this.esperando.values().next().value;
-        this.esperando.delete(siguiente);
-      }
+    if (this.fuerte && this.esperando.length > 0) {
+      const siguiente = this.esperando.shift();
       hiloLlamador.informar("Semáforo", `release → hand-off a TH:${siguiente.id}`);
       siguiente.despertar();
-    } else {
-      this.contador++;
-      hiloLlamador.informar("Semáforo", `release → permisos disponibles: ${this.contador}`);
+      return;
     }
+    this.contador++;
+    hiloLlamador.informar("Semáforo", `release → permisos disponibles: ${this.contador}`);
+    const esperando = this.esperando;
+    this.esperando = [];
+    for (const hilo of esperando) hilo.despertarParaCompetir("un permiso del semáforo");
   }
 
   toString() { return `Semaphore(${this.contador})`; }

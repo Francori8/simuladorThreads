@@ -176,7 +176,7 @@ export class InstanciaMonitor {
     this.profundidad = 0;
     const esperando = this.colaLock;
     this.colaLock = [];
-    for (const hilo of esperando) hilo.despertarParaCompetir(this);
+    for (const hilo of esperando) hilo.despertarParaCompetir(`el lock de ${this.nombreMonitor}`);
   }
 
   // Un thread notificado en wait() vuelve a competir por el lock: espera a que
@@ -184,7 +184,7 @@ export class InstanciaMonitor {
   // lo anota en su lugar de espera.
   competirPorLock(hilo, quienNotifica) {
     quienNotifica.dependencias.escribir(this, `espera ${hilo.id}`);
-    if (this.lock === null) hilo.despertarParaCompetir(this);
+    if (this.lock === null) hilo.despertarParaCompetir(`el lock de ${this.nombreMonitor}`);
     else this.colaLock.push(hilo);
   }
 
