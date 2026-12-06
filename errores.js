@@ -14,6 +14,14 @@ export class ErrorSimulador extends Error {
     return new ErrorSimulador("runtime", mensaje, { threadId, instruccion });
   }
 
+  // Completa dónde pasó un error de ejecución (lo que no se haya indicado al crearlo)
+  ubicar(threadId, instruccion) {
+    if (this.tipo !== "runtime") return;
+    this.contexto.threadId    ??= threadId;
+    this.contexto.instruccion ??= instruccion?.toString();
+    this.contexto.linea       ??= instruccion?.linea;
+  }
+
   formatear() {
     const { linea, threadId, instruccion } = this.contexto;
     const partes = [];
@@ -22,6 +30,7 @@ export class ErrorSimulador extends Error {
       if (linea != null) partes.push(`en línea ${linea}`);
     } else {
       partes.push(`Error de ejecución`);
+      if (linea != null)    partes.push(`en línea ${linea},`);
       if (threadId != null) partes.push(`en TH:${threadId}`);
       if (instruccion)      partes.push(`→ ${instruccion}`);
     }

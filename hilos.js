@@ -109,7 +109,14 @@ export default class Hilo {
     // Un hilo hijo depende de seguir vivo: su padre lo termina al terminar (terminarHilosHijos)
     if (this.padre) this.dependencias.leer(this);
     if (!this.proximaInstruccion.estaResuelto()) {
-      this.proximaInstruccion.resolver(this);
+      try {
+        this.proximaInstruccion.resolver(this);
+      } catch (e) {
+        // Todo error de ejecución sale de acá: se completa en qué thread,
+        // instrucción y línea pasó
+        if (e?.esSimulador) e.ubicar(this.id, this.proximaInstruccion);
+        throw e;
+      }
     }
     if (this.proximaInstruccion.estaResuelto()) {
       if (this.bloque.length === 0) {

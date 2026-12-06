@@ -653,7 +653,17 @@ class Parser {
 
   // ── Statements ─────────────────────────────────────────────────────────────
 
+  // Cada instrucción guarda la línea donde empieza su sentencia, para ubicar
+  // los errores de ejecución (ver Hilo.ejecutarPaso). Las de un bloque ya
+  // traen la suya; el if/while/... y su "}" se quedan con la de la cabecera.
   parseStatement() {
+    const linea = this.peek().line;
+    const instrucciones = this.parseSentencia();
+    for (const instr of instrucciones) instr.linea ??= linea;
+    return instrucciones;
+  }
+
+  parseSentencia() {
     const tok = this.peek();
 
     switch (tok.type) {

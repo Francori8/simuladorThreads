@@ -87,6 +87,32 @@ test("usar una variable no declarada lanza un ErrorSimulador de tipo runtime", (
   );
 });
 
+test("un error de ejecución dice en qué línea pasó (también dentro de una función)", () => {
+  const enLinea = (linea) => (err) => {
+    assert.ok(err instanceof ErrorSimulador);
+    assert.equal(err.tipo, "runtime");
+    assert.equal(err.contexto.linea, linea);
+    assert.match(err.formatear(), new RegExp(`en línea ${linea},`));
+    return true;
+  };
+  assert.throws(() => correr(`
+    global Int n = 0
+    Thread(1){
+      n = n + 1
+      x = x + 1
+    }
+  `), enLinea(5));
+  assert.throws(() => correr(`
+    global List l = [1, 2]
+    function tercero() {
+      return l[2]
+    }
+    Thread(1){
+      print(tercero())
+    }
+  `), enLinea(4));
+});
+
 test("código con sintaxis inválida lanza un ErrorSimulador de tipo parse", () => {
   assert.throws(
     () => correr(`global Int n = `),
