@@ -186,12 +186,15 @@ export default class Explorador {
   //   - deadlocks: [{ secuencia, mensaje }]; la secuencia tiene un id de thread
   //     por paso, para reproducirla en Paso a paso (pasoapaso.worker.js)
   //   - valoresPorVariable: { nombreVar: Map<valorString, cantidadDeCaminos> }
+  //   - caminoPorValor: { nombreVar: Map<valorString, secuencia> }, un camino
+  //     que termina con cada valor, también para reproducirlo en Paso a paso
   explorar({ maxCaminos = 100000, maxProfundidad = 500, onProgreso = null } = {}) {
     const resultado = {
       caminosExplorados: 0,
       truncado: false,
       deadlocks: [],
       valoresPorVariable: {},
+      caminoPorValor: {},
     };
     let corridas = 0;
     let ultimoAviso = Date.now();
@@ -215,9 +218,16 @@ export default class Explorador {
           const separador = linea.indexOf(": ");
           const nombre = linea.slice(0, separador);
           const valor = linea.slice(separador + 2);
-          if (!resultado.valoresPorVariable[nombre]) resultado.valoresPorVariable[nombre] = new Map();
+          if (!resultado.valoresPorVariable[nombre]) {
+            resultado.valoresPorVariable[nombre] = new Map();
+            resultado.caminoPorValor[nombre] = new Map();
+          }
           const mapa = resultado.valoresPorVariable[nombre];
           mapa.set(valor, (mapa.get(valor) ?? 0) + 1);
+          // El primer camino que terminó con este valor, para mostrarlo en Paso a paso
+          if (!resultado.caminoPorValor[nombre].has(valor)) {
+            resultado.caminoPorValor[nombre].set(valor, r.eventos.map(e => e.hilo));
+          }
         }
       }
     };

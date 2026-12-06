@@ -406,6 +406,21 @@ test("las ramas parten exactamente de la bifurcación, contando los pasos sin el
   assert.ok(conPasosSinEleccion > 0, "el programa tiene que cubrir el caso de pasos sin elección antes de bifurcar");
 });
 
+test("explorar() guarda, por cada valor final, un camino que termina con ese valor", () => {
+  // Es lo que usan los botones "variable = valor" de Verificar.
+  const exp = new Explorador(`
+    global Int n = 0
+    Thread(2){
+      n = n + 1
+    }
+  `);
+  const r = exp.explorar();
+  assert.deepEqual([...r.caminoPorValor.n.keys()].sort(), ["1", "2"]);
+  for (const [valor, secuencia] of r.caminoPorValor.n) {
+    assert.ok(exp.ejecutarSecuencia(secuencia).valoresFinales.includes(`n: ${valor}`));
+  }
+});
+
 test("ejecutarSecuencia es determinista también con monitores (quién gana el lock lo decide el scheduler)", () => {
   const codigo = `
     monitor M {

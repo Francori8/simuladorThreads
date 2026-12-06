@@ -55,3 +55,21 @@ test("Paso a paso reproduce hasta el deadlock cada camino encontrado por Verific
     assert.deepEqual(numerosDePaso, numerosDePaso.map((_, i) => i + 1), "cada paso se muestra una sola vez");
   }
 });
+
+test("Paso a paso reproduce el camino que lleva a cada valor final encontrado por Verificar", () => {
+  const RACE = `
+    global Int n = 0
+    Thread(2){
+      n = n + 1
+    }
+  `;
+  const { caminoPorValor } = new Explorador(RACE).explorar();
+  for (const [valor, secuencia] of caminoPorValor.n) {
+    mensajes.length = 0;
+    enviar({ cmd: "iniciar", codigo: RACE, limiteRepeticiones: 10, probabilidad: 0.5, secuencia });
+    avanzarHastaElFinal();
+    assert.ok(mensajes.some(m => m.tipo === "fin"), "debería terminar normalmente");
+    const ultimasVariables = mensajes.filter(m => m.variables).at(-1).variables;
+    assert.deepEqual(ultimasVariables, [`n: ${valor}`]);
+  }
+});
