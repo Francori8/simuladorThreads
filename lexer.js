@@ -119,10 +119,11 @@ const KEYWORDS = {
 };
 
 export class Token {
-  constructor(type, value, line) {
-    this.type  = type;
-    this.value = value;
-    this.line  = line;
+  constructor(type, value, line, inicio) {
+    this.type   = type;
+    this.value  = value;
+    this.line   = line;
+    this.inicio = inicio; // posición en el texto fuente (para recortar bloques, ver Parser.parseThreadConTexto)
   }
 
   toString() {
@@ -167,7 +168,7 @@ export class Lexer {
   }
 
   emit(type, value) {
-    this.tokens.push(new Token(type, value, this.line));
+    this.tokens.push(new Token(type, value, this.line, this.inicioToken));
   }
 
   // ── Escaneo de tipos concretos ─────────────────────────────────────────────
@@ -202,6 +203,7 @@ export class Lexer {
 
   tokenize() {
     while (this.pos < this.source.length) {
+      this.inicioToken = this.pos;
       const ch = this.advance();
 
       // Espacios y saltos de línea
@@ -255,6 +257,7 @@ export class Lexer {
       }
     }
 
+    this.inicioToken = this.source.length;
     this.emit(TK.EOF, null);
     return this.tokens;
   }

@@ -39,7 +39,7 @@ export default class Hilo {
   // - memoriaLocal del padre como memoriaCompartida del hijo (herencia de contexto)
   // - memoriaCompartida global sigue siendo la misma
   // - funciones, clases y monitores se comparten por referencia
-  _crearHijoConContexto(id, nombre, instrucciones) {
+  _crearHijoConContexto(id, nombre, instrucciones, indice = null) {
     const hijo = new Hilo(
       id,
       new Memoria(), // memoria local fresca para el hijo
@@ -49,6 +49,7 @@ export default class Hilo {
       nombre ?? null,
       this.clases,
       this.monitores,
+      indice,
     );
     // El hijo recibe un snapshot de la memoria local del padre en el momento de ser lanzado.
     // Así cada hijo tiene sus propios valores aunque el padre sobreescriba variables después.

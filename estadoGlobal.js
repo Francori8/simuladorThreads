@@ -140,9 +140,10 @@ export default class EstadoGlobal {
 
   // Crea un hilo hijo heredando el contexto del proceso padre.
   // El hijo ve las variables locales del padre (incluyendo canales) como propias.
-  lanzarHiloHijo(padre, nombre, instrucciones) {
+  // `indice`: su posición entre los N que lanzó ese Thread(N) (getIndex)
+  lanzarHiloHijo(padre, nombre, instrucciones, indice) {
     const id = this.threads.length;
-    const hijo = padre._crearHijoConContexto(id, nombre, instrucciones);
+    const hijo = padre._crearHijoConContexto(id, nombre, instrucciones, indice);
     hijo.padre = padre;
     this.threads.push(hijo);
     hijo.setEstadoGlobal(this);

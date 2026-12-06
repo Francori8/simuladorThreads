@@ -585,6 +585,35 @@ test("monitor: this.metodo() llama a otro método del mismo monitor (re-entrada)
   assert.equal(sim.mem.verValor("m").toString(), "M(n: 22)");
 });
 
+test("threads anidados en varios niveles ejecutan su bloque (aunque estén en una sola línea)", () => {
+  const { consola } = correr(`
+    Thread(1){
+      Thread(1){
+        Thread(1){
+          print('nieto')
+        }
+        sleep(5)
+      }
+      sleep(10)
+    }
+    Thread(1){ Thread(1){ Thread(1){ print('en una línea') } sleep(3) } sleep(6) }
+  `);
+  assert.deepEqual(consola.sort(), ["en una línea", "nieto"]);
+});
+
+test("getIndex() es la posición del thread entre los N de su Thread(N), también en hijos y procesos", () => {
+  const { consola } = correr(`
+    process P() {
+      print(getIndex())
+      Thread(2){
+        print(getIndex())
+      }
+      sleep(30)
+    }
+  `);
+  assert.deepEqual(consola, [0, 0, 1]);
+});
+
 // Monitor con dos variables de condición explícitas, usado por los tests de abajo.
 const MONITOR_DOS_CONDICIONES = (notificacion) => `
   monitor M {

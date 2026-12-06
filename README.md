@@ -25,6 +25,8 @@ Thread(2){
 - `global Tipo nombre = valor` declara una variable compartida entre todos los threads
 - `local Tipo nombre = valor` declara una variable local al thread
 - Tipos disponibles: `Int`, `String`, `Bool`, `List`, `Semaphore`
+- `getId()` — id único del thread (el `N` de `TH N` en la traza)
+- `getIndex()` — posición del thread entre los N que creó su `Thread(N)` (de 0 a N-1); en un `process`, 0
 
 ## Operaciones implementadas
 

@@ -79,7 +79,7 @@ function legible(tipo) {
 // ─── Parser recursivo descendente ────────────────────────────────────────────
 
 class Parser {
-  constructor(tokens, mem, consola, limite, funciones = {}, clases = {}, monitores = {}, textoRaw = null) {
+  constructor(tokens, mem, consola, limite, funciones = {}, clases = {}, monitores = {}, textoRaw = null, fuente = textoRaw) {
     this.tokens    = tokens;
     this.pos       = 0;
     this.mem       = mem;
@@ -88,7 +88,8 @@ class Parser {
     this.funciones = funciones; // tabla compartida: nombre -> { params, instrucciones }
     this.clases    = clases;    // tabla compartida: nombre -> Clase
     this.monitores = monitores; // tabla compartida: nombre -> Monitor
-    this.textoRaw  = textoRaw;  // fuente original para re-parseo de threads dinámicos
+    this.textoRaw  = textoRaw;  // programa completo: de ahí salen las definiciones al re-parsear threads dinámicos
+    this.fuente    = fuente;    // texto del que salieron estos tokens (el programa, o el bloque de un thread dinámico)
   }
 
   // ── Utilidades de navegación ───────────────────────────────────────────────
@@ -570,26 +571,19 @@ class Parser {
     this.expect(TK.RPAREN);
     this.expect(TK.LBRACE);
 
-    // Anotar rango de líneas del bloque para extraer del textoRaw
-    const lineaInicio = this.peek().line; // primera línea del contenido
-    const posInicio   = this.pos;
-
     // Contar llaves para encontrar el RBRACE que cierra este bloque
+    const posInicio = this.pos;
     let depth = 1, posFin = this.pos;
     while (depth > 0 && posFin < this.tokens.length) {
       if (this.tokens[posFin].type === TK.LBRACE) depth++;
       if (this.tokens[posFin].type === TK.RBRACE) depth--;
       posFin++;
     }
-    const lineaFin = this.tokens[posFin - 2]?.line ?? lineaInicio; // último token antes del RBRACE
-
-    // Extraer el texto del bloque desde textoRaw usando líneas
-    let textoBloque = '';
-    if (this.textoRaw) {
-      const lineas = this.textoRaw.split('\n');
-      // líneas son 1-indexed en el lexer
-      textoBloque = lineas.slice(lineaInicio - 1, lineaFin).join('\n');
-    }
+    // El texto entre las llaves, recortado del texto del que salieron estos
+    // tokens (no del programa completo: si este thread está dentro de otro
+    // thread dinámico, los tokens salen del bloque re-parseado de ese)
+    const cierre = this.tokens[posFin - 1];
+    const textoBloque = this.fuente ? this.fuente.slice(this.tokens[posInicio].inicio, cierre.inicio) : '';
 
     const instrucciones = this.parseBlock(); // FinDeBloque sentinel al final
     return { rawNum, nombre, instrucciones, textoBloque };
@@ -650,7 +644,7 @@ class Parser {
         const tkCtx = tokenizar(textoRaw);
         new Parser(tkCtx, mem, consola, limite, fc2, cl2, mo2, textoRaw).parseProgram();
       }
-      const p2 = new Parser(tk2, mem, consola, limite, fc2, cl2, mo2, textoRaw);
+      const p2 = new Parser(tk2, mem, consola, limite, fc2, cl2, mo2, textoRaw, wrapper);
       const { threads: t2 } = p2.parseProgram();
       return t2[0]?.instrucciones ?? [];
     };
@@ -1157,6 +1151,7 @@ export function parsear(textoRaw, mem, consola, limiteRepeticiones) {
         nombre ?? null,
         clasesCopia,
         monitoresCopia,
+        0, // un process es un único thread: getIndex() = 0
       ));
       continue;
     }

@@ -1379,7 +1379,7 @@ export class LanzarThreads extends Instruccion {
     for (const def of this.threadDefs) {
       const num = isNaN(Number(def.rawNum)) ? hilo.leer(def.rawNum) : Number(def.rawNum);
       for (let i = 0; i < num; i++) {
-        hilo.estadoGlobal.lanzarHiloHijo(hilo, def.nombre, def.instruccionesFn());
+        hilo.estadoGlobal.lanzarHiloHijo(hilo, def.nombre, def.instruccionesFn(), i);
       }
     }
     hilo.informar("LanzaThreads", `${this.threadDefs.map(d => `Thread(${d.rawNum})`).join(", ")}`);
