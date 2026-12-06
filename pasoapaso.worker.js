@@ -16,11 +16,15 @@ let numeroPaso   = 0;
 let threadIdElegido = null; // para modo manual: el thread que eligió el usuario
 let secuenciaForzada = null; // camino de Verificar a reproducir: un thread id por cada next() del generador
 let indiceSecuencia  = 0;
+let config      = null; // lo que mandó "iniciar": para volver a empezar al retroceder
+let historial   = [];   // qué thread corrió en cada next() (null si ninguno): repetirlo reproduce esta ejecución
+let finesDePaso = [];   // largo de historial al terminar cada "siguiente" que mostró algo
 
 self.onmessage = ({ data }) => {
   switch (data.cmd) {
     case "iniciar":   iniciar(data);   break;
     case "siguiente": siguiente();     break;
+    case "atras":     retroceder();    break;
     case "elegir":
       threadIdElegido = data.threadId;
       siguiente();
@@ -32,9 +36,26 @@ self.onmessage = ({ data }) => {
   }
 };
 
-function iniciar({ codigo, limiteRepeticiones, probabilidad, secuencia = null }) {
+function iniciar(datos) {
+  config = datos;
+  if (!preparar()) return;
+  // Emitir snapshot inicial (antes de ejecutar nada)
+  self.postMessage({
+    tipo:     "inicio",
+    threads:  snapshotThreads(),
+    variables: mem.mostrarMemoria(),
+  });
+}
+
+// Parsea el programa de cero y deja el generador en su primera pausa.
+// Devuelve false si hubo un error (ya avisado a la UI).
+function preparar() {
+  const { codigo, limiteRepeticiones, probabilidad, secuencia = null } = config;
   consolaVirtual = { lines: [], log(msg) { this.lines.push(msg); } };
   mem = new Memoria();
+  historial = [];
+  finesDePaso = [];
+  threadIdElegido = null;
 
   try {
     const threads = parsear(codigo, mem, consolaVirtual, limiteRepeticiones);
@@ -50,21 +71,61 @@ function iniciar({ codigo, limiteRepeticiones, probabilidad, secuencia = null })
     generador.next();
     numeroPaso = 0;
     modoActual = "pausado";
-
-    // Emitir snapshot inicial (antes de ejecutar nada)
-    self.postMessage({
-      tipo:     "inicio",
-      threads:  snapshotThreads(),
-      variables: mem.mostrarMemoria(),
-    });
+    return true;
   } catch (e) {
     self.postMessage({ tipo: "error", error: serializarError(e) });
+    return false;
   }
+}
+
+// Vuelve un paso atrás. Lo único que sortea en una ejecución es el scheduler,
+// así que correr el programa de cero repitiendo las mismas elecciones (las del
+// historial) reproduce exactamente lo que pasó: se repiten hasta el final del
+// paso anterior al último.
+function retroceder() {
+  if (!config || finesDePaso.length === 0) return;
+  clearTimeout(timeoutId);
+  const modo = modoActual === "manual" ? "manual" : "pausado";
+  const seguiaCamino = secuenciaForzada !== null; // Manual corta la reproducción de un camino de Verificar
+  finesDePaso.pop();
+  const fines = finesDePaso;
+  const camino = historial.slice(0, fines.at(-1) ?? 0);
+
+  if (!preparar()) return;
+  if (!seguiaCamino) secuenciaForzada = null;
+  estadoGlobal.setModoManual(true);
+  for (const id of camino) {
+    estadoGlobal.threadIdForzado = id;
+    generador.next();
+  }
+  historial = camino;
+  finesDePaso = fines;
+  indiceSecuencia = camino.length;
+  estadoGlobal.setModoManual(secuenciaForzada !== null || modo === "manual");
+  modoActual = modo;
+  numeroPaso = estadoGlobal.estados.length;
+
+  self.postMessage({
+    tipo:        "retroceso",
+    modo,
+    numeroPaso,
+    pasos:       estadoGlobal.estados.map(e => e.serializar()),
+    threads:     snapshotThreads(),
+    variables:   mem.mostrarMemoria(),
+    consolaLines: [...consolaVirtual.lines],
+  });
+  if (modo === "manual") emitirEsperando();
+}
+
+// Qué thread corrió en el último next(): el único cuyo contador de pasos cambió
+function quienCorrio(pasosAntes) {
+  return estadoGlobal.threads.find((th, i) => i < pasosAntes.length && th.pasosEjecutados !== pasosAntes[i])?.id ?? null;
 }
 
 function siguiente() {
   if (!generador || modoActual === "terminado") return;
   const estadosAntes = estadoGlobal.estados.length;
+  const pasosAntes = estadoGlobal.threads.map(th => th.pasosEjecutados);
   try {
     if (threadIdElegido !== null) {
       estadoGlobal.threadIdForzado = threadIdElegido;
@@ -73,10 +134,14 @@ function siguiente() {
       estadoGlobal.threadIdForzado = secuenciaForzada[indiceSecuencia++];
     }
     const result = generador.next();
+    historial.push(quienCorrio(pasosAntes));
 
     const estadosNuevos = estadoGlobal.estados.length - estadosAntes;
     const huboInstruccion = estadosNuevos > 0;
-    if (huboInstruccion) threadIdElegido = null; // consumido solo si se ejecutó algo real
+    if (huboInstruccion) {
+      threadIdElegido = null; // consumido solo si se ejecutó algo real
+      finesDePaso.push(historial.length);
+    }
 
     // Emitir un mensaje por cada estado nuevo (puede haber varios si hubo atomic)
     for (let i = estadosAntes; i < estadoGlobal.estados.length; i++) {
@@ -115,6 +180,12 @@ function siguiente() {
     }
   } catch (e) {
     modoActual = "terminado";
+    // Si el paso que falló alcanzó a mostrar algo, cuenta como paso: "Anterior"
+    // vuelve al estado justo antes de él
+    if (estadoGlobal.estados.length > estadosAntes) {
+      historial.push(quienCorrio(pasosAntes));
+      finesDePaso.push(historial.length);
+    }
     // Los pasos que alcanzaron a registrarse antes del error (los ya mostrados
     // no se repiten) y después el estado final de threads/variables/consola
     for (const estado of estadoGlobal.estados.slice(estadosAntes)) {

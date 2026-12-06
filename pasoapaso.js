@@ -45,6 +45,7 @@ export function iniciarModoStepByStep(codigo, limiteRepeticiones, probabilidad, 
   $("pap-manual").onclick    = () => activarManual();
   $("pap-pausa").onclick     = () => pausar();
   $("pap-siguiente").onclick = () => darSiguiente();
+  $("pap-anterior").onclick  = () => volverAtras();
   $("pap-reiniciar").onclick = () => reiniciar();
   $("pap-cancelar").onclick  = () => cancelar();
   $("pap-velocidad").oninput = () => {
@@ -64,6 +65,7 @@ function lanzarWorker() {
       case "fin":        onFin(data);        break;
       case "error":      onError(data);      break;
       case "esperando":  onEsperando(data);  break;
+      case "retroceso":  onRetroceso(data);  break;
     }
   };
 
@@ -182,6 +184,25 @@ function darSiguiente() {
   if (!worker) return;
   setControles("pausado"); // asegura que esté en modo manual
   worker.postMessage({ cmd: "siguiente" });
+}
+
+function volverAtras() {
+  worker?.postMessage({ cmd: "atras" }); // responde con "retroceso"
+}
+
+// El worker volvió un paso atrás: manda el estado completo y se redibuja todo
+function onRetroceso({ modo, numeroPaso, pasos, threads, variables, consolaLines }) {
+  numeroPasoActual = numeroPaso;
+  $("pap-contador").textContent = `Paso ${numeroPaso}`;
+  const traza = $("pap-traza");
+  traza.replaceChildren(...pasos.map(crearElementoTraza));
+  traza.scrollTop = traza.scrollHeight;
+  $("pap-threads").replaceChildren(); // los threads creados después del paso al que se volvió no existen todavía
+  renderThreads(threads, pasos.at(-1)?.threadId ?? null);
+  renderVariables(variables);
+  $("pap-consola").replaceChildren();
+  renderConsola(consolaLines);
+  setControles(modo);
 }
 
 function reiniciar() {
@@ -323,6 +344,10 @@ function setControles(modo) {
 
   // Limpiar mensajes anteriores
   $("pap-controles").querySelectorAll(".pap-mensaje-final").forEach(el => el.remove());
+
+  // Volver atrás se puede siempre que no esté arrancando ni corriendo solo
+  // (si no hay nada para deshacer, el worker lo ignora)
+  $("pap-anterior").disabled = modo === "iniciando" || modo === "auto";
 
   switch (modo) {
     case "iniciando":

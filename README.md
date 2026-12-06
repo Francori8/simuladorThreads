@@ -441,7 +441,7 @@ lexer.js ──tokens──► parser.js ──instrucciones──► simulador.
 
 Hay dos modos de ejecución, cada uno con su propio worker:
 - **Ejecución completa** (`simulador.worker.js`): corre todo el programa de una vez y devuelve la traza completa al terminar.
-- **Paso a paso** (`pasoapaso.worker.js` + `pasoapaso.js`): expone un método para avanzar de a una instrucción, permitiendo pausar, ir manual o automático, y ver el estado de cada thread (preparado/bloqueado/durmiendo/terminado) en tiempo real.
+- **Paso a paso** (`pasoapaso.worker.js` + `pasoapaso.js`): expone un método para avanzar de a una instrucción, permitiendo pausar, ir manual o automático, volver un paso atrás (el worker anota qué thread corrió en cada paso y, para retroceder, vuelve a correr el programa de cero repitiendo esas elecciones: lo único que sortea es el scheduler, así que se reproduce exactamente la misma ejecución), y ver el estado de cada thread (preparado/bloqueado/durmiendo/terminado) en tiempo real.
 
 ### Archivos
 

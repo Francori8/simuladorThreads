@@ -56,6 +56,78 @@ test("Paso a paso reproduce hasta el deadlock cada camino encontrado por Verific
   }
 });
 
+// Lo que la UI tendría en pantalla: la traza mostrada y el último estado de
+// variables y consola
+function pantalla() {
+  const conEstado = mensajes.filter(m => m.variables);
+  return {
+    pasos: mensajes.filter(m => m.tipo === "paso" && m.paso).map(m => m.paso),
+    variables: conEstado.at(-1)?.variables,
+    consola: conEstado.at(-1)?.consolaLines ?? [],
+  };
+}
+
+test("Anterior vuelve exactamente al paso anterior y se puede seguir desde ahí", () => {
+  const codigo = `
+    global Int n = 0
+    Thread(3){
+      n = n + 1
+      print(n)
+    }
+  `;
+  mensajes.length = 0;
+  enviar({ cmd: "iniciar", codigo, limiteRepeticiones: 10, probabilidad: 0.5 });
+  // Lo que se ve después de cada "Siguiente" que mostró algo
+  const despuesDe = [];
+  while (despuesDe.length < 8) {
+    const antes = pantalla().pasos.length;
+    enviar({ cmd: "siguiente" });
+    if (pantalla().pasos.length > antes) despuesDe.push(pantalla());
+  }
+
+  for (const esperado of [despuesDe[6], despuesDe[5]]) {
+    mensajes.length = 0;
+    enviar({ cmd: "atras" });
+    const retroceso = mensajes.find(m => m.tipo === "retroceso");
+    assert.ok(retroceso, "debería responder con el estado al que volvió");
+    assert.deepEqual(retroceso.pasos, esperado.pasos);
+    assert.deepEqual(retroceso.variables, esperado.variables);
+    assert.deepEqual(retroceso.consolaLines.map(String), esperado.consola.map(String));
+    assert.equal(retroceso.numeroPaso, esperado.pasos.length);
+  }
+
+  mensajes.length = 0;
+  avanzarHastaElFinal();
+  assert.ok(mensajes.some(m => m.tipo === "fin"), "después de volver se puede seguir hasta el final");
+});
+
+test("Anterior después de un deadlock reproducido vuelve al paso previo, y avanzar llega al mismo deadlock", () => {
+  const { deadlocks } = new Explorador(CRUZADO).explorar();
+  const { secuencia, mensaje } = deadlocks[0];
+  mensajes.length = 0;
+  enviar({ cmd: "iniciar", codigo: CRUZADO, limiteRepeticiones: 10, probabilidad: 0.5, secuencia });
+  avanzarHastaElFinal();
+  const pasosHastaDeadlock = pantalla().pasos;
+
+  mensajes.length = 0;
+  enviar({ cmd: "atras" });
+  const retroceso = mensajes.find(m => m.tipo === "retroceso");
+  assert.ok(retroceso.pasos.length < pasosHastaDeadlock.length);
+  assert.deepEqual(retroceso.pasos, pasosHastaDeadlock.slice(0, retroceso.pasos.length));
+
+  mensajes.length = 0;
+  avanzarHastaElFinal();
+  assert.equal(mensajes.find(m => m.tipo === "error")?.error.message, mensaje);
+});
+
+test("Anterior sin pasos dados no hace nada", () => {
+  mensajes.length = 0;
+  enviar({ cmd: "iniciar", codigo: CRUZADO, limiteRepeticiones: 10, probabilidad: 0.5 });
+  mensajes.length = 0;
+  enviar({ cmd: "atras" });
+  assert.deepEqual(mensajes, []);
+});
+
 test("Paso a paso reproduce el camino que lleva a cada valor final encontrado por Verificar", () => {
   const RACE = `
     global Int n = 0

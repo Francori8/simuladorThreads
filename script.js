@@ -75,6 +75,12 @@ const PASOS_TOUR_PASOAPASO = [
     texto: "Avanza un solo paso a la vez, para seguir la ejecución con detalle.",
     posicion: "top",
   },
+  {
+    selector: "#pap-anterior",
+    titulo: "Anterior",
+    texto: "Vuelve un paso atrás: la ejecución se repite igual hasta el paso anterior, así podés mirar de nuevo qué pasó (también después de un deadlock).",
+    posicion: "top",
+  },
 ];
 
 const PASOS_TOUR_COMPARAR = [
