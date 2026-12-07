@@ -1,3 +1,5 @@
+import { crearElementoTraza } from "./traza.js";
+
 const $ = (id) => document.getElementById(id);
 
 let worker          = null;
@@ -5,10 +7,12 @@ let numeroPasoActual = 0;
 let variablesAntes  = {};
 let ultimaTrazaTexto = "";
 let threadActivoId  = null;
-let ultimaConfig    = null; // { codigo, limiteRepeticiones, probabilidad }
+let ultimaConfig    = null; // { codigo, limiteRepeticiones, probabilidad, secuencia }
 
-export function iniciarModoStepByStep(codigo, limiteRepeticiones, probabilidad) {
-  ultimaConfig = { codigo, limiteRepeticiones, probabilidad };
+// `secuencia`: camino de Verificar a reproducir (ids de thread forzados, ver
+// pasoapaso.worker.js). Sin secuencia, el scheduler sortea como siempre.
+export function iniciarModoStepByStep(codigo, limiteRepeticiones, probabilidad, { secuencia = null } = {}) {
+  ultimaConfig = { codigo, limiteRepeticiones, probabilidad, secuencia };
   if (worker) {
     worker.terminate();
     worker = null;
@@ -34,6 +38,24 @@ export function iniciarModoStepByStep(codigo, limiteRepeticiones, probabilidad) 
   $("pap-contador").textContent = "Paso 0";
   setControles("iniciando");
 
+  lanzarWorker();
+
+  // Listeners de controles
+  $("pap-auto").onclick      = () => activarAuto();
+  $("pap-manual").onclick    = () => activarManual();
+  $("pap-pausa").onclick     = () => pausar();
+  $("pap-siguiente").onclick = () => darSiguiente();
+  $("pap-anterior").onclick  = () => volverAtras();
+  $("pap-reiniciar").onclick = () => reiniciar();
+  $("pap-cancelar").onclick  = () => cancelar();
+  $("pap-velocidad").oninput = () => {
+    worker?.postMessage({ cmd: "velocidad", idx: Number($("pap-velocidad").value) });
+  };
+}
+
+// Crea el worker para `ultimaConfig` (usado al iniciar y al reiniciar).
+function lanzarWorker() {
+  const { codigo, limiteRepeticiones, probabilidad, secuencia } = ultimaConfig;
   worker = new Worker("./pasoapaso.worker.js", { type: "module" });
 
   worker.onmessage = ({ data }) => {
@@ -43,6 +65,7 @@ export function iniciarModoStepByStep(codigo, limiteRepeticiones, probabilidad) 
       case "fin":        onFin(data);        break;
       case "error":      onError(data);      break;
       case "esperando":  onEsperando(data);  break;
+      case "retroceso":  onRetroceso(data);  break;
     }
   };
 
@@ -51,18 +74,8 @@ export function iniciarModoStepByStep(codigo, limiteRepeticiones, probabilidad) 
     setControles("terminado");
   };
 
-  worker.postMessage({ cmd: "iniciar", codigo, limiteRepeticiones, probabilidad });
-
-  // Listeners de controles
-  $("pap-auto").onclick      = () => activarAuto();
-  $("pap-manual").onclick    = () => activarManual();
-  $("pap-pausa").onclick     = () => pausar();
-  $("pap-siguiente").onclick = () => darSiguiente();
-  $("pap-reiniciar").onclick = () => reiniciar();
-  $("pap-cancelar").onclick  = () => cancelar();
-  $("pap-velocidad").oninput = () => {
-    worker?.postMessage({ cmd: "velocidad", idx: Number($("pap-velocidad").value) });
-  };
+  worker.postMessage({ cmd: "iniciar", codigo, limiteRepeticiones, probabilidad, secuencia });
+  $("pap-reproduccion").hidden = !secuencia;
 }
 
 export function cerrarModoStepByStep() {
@@ -158,6 +171,7 @@ function activarAuto() {
 
 function activarManual() {
   worker?.postMessage({ cmd: "manual" }); // activa modo manual y emite "esperando"
+  $("pap-reproduccion").hidden = true; // el usuario elige los threads: ya no se sigue el camino de Verificar
   setControles("manual");
 }
 
@@ -172,6 +186,25 @@ function darSiguiente() {
   worker.postMessage({ cmd: "siguiente" });
 }
 
+function volverAtras() {
+  worker?.postMessage({ cmd: "atras" }); // responde con "retroceso"
+}
+
+// El worker volvió un paso atrás: manda el estado completo y se redibuja todo
+function onRetroceso({ modo, numeroPaso, pasos, threads, variables, consolaLines }) {
+  numeroPasoActual = numeroPaso;
+  $("pap-contador").textContent = `Paso ${numeroPaso}`;
+  const traza = $("pap-traza");
+  traza.replaceChildren(...pasos.map(crearElementoTraza));
+  traza.scrollTop = traza.scrollHeight;
+  $("pap-threads").replaceChildren(); // los threads creados después del paso al que se volvió no existen todavía
+  renderThreads(threads, pasos.at(-1)?.threadId ?? null);
+  renderVariables(variables);
+  $("pap-consola").replaceChildren();
+  renderConsola(consolaLines);
+  setControles(modo);
+}
+
 function reiniciar() {
   if (worker) { worker.terminate(); worker = null; }
   if (ultimaConfig) {
@@ -179,7 +212,6 @@ function reiniciar() {
     if (porcentaje) {
       ultimaConfig.probabilidad = porcentaje.value * (100 / porcentaje.max / 100);
     }
-    const { codigo, limiteRepeticiones, probabilidad } = ultimaConfig;
     // Resetear UI sin salir del modo
     numeroPasoActual = 0;
     variablesAntes   = {};
@@ -192,21 +224,7 @@ function reiniciar() {
     $("pap-contador").textContent = "Paso 0";
     setControles("iniciando");
 
-    worker = new Worker("./pasoapaso.worker.js", { type: "module" });
-    worker.onmessage = ({ data }) => {
-      switch (data.tipo) {
-        case "inicio":    onInicio(data);    break;
-        case "paso":      onPaso(data);      break;
-        case "fin":       onFin(data);       break;
-        case "error":     onError(data);     break;
-        case "esperando": onEsperando(data); break;
-      }
-    };
-    worker.onerror = (e) => {
-      mostrarMensajeFinal(`Error del worker: ${e.message}`, "error");
-      setControles("terminado");
-    };
-    worker.postMessage({ cmd: "iniciar", codigo, limiteRepeticiones, probabilidad });
+    lanzarWorker(); // si venía de Verificar, vuelve a reproducir el mismo camino
   }
 }
 
@@ -229,11 +247,12 @@ function renderThreads(threads, threadActivoId) {
       card.innerHTML = `
         <div class="pap-thread-header">
           <span class="pap-thread-label">TH ${th.id}</span>
-          <span class="pap-thread-nombre">${th.nombre}</span>
+          <span class="pap-thread-nombre"></span>
           <span class="pap-thread-estado"></span>
         </div>
         <div class="pap-thread-proxima"></div>
       `;
+      card.querySelector(".pap-thread-nombre").textContent = th.nombre; // viene del programa del usuario
       contenedor.appendChild(card);
     }
 
@@ -297,16 +316,8 @@ function renderConsola(lines) {
 
 function agregarPasoTraza(paso) {
   const traza = $("pap-traza");
-  const div = document.createElement("div");
-  div.className = "elementoTraza pap-paso-nuevo";
-  div.innerHTML = `
-    <h3 class="thread">${paso.threadLabel}</h3>
-    <div class="contenedorTraza">
-      <p class="texto">${paso.instruccion ?? ""}</p>
-      <p class="operacion">${paso.operacion}</p>
-      <p class="accion">${paso.desarrollo}</p>
-    </div>
-  `;
+  const div = crearElementoTraza(paso);
+  div.classList.add("pap-paso-nuevo");
   traza.appendChild(div);
   // Quitar clase de animación al siguiente frame
   requestAnimationFrame(() => div.classList.remove("pap-paso-nuevo"));
@@ -333,6 +344,10 @@ function setControles(modo) {
 
   // Limpiar mensajes anteriores
   $("pap-controles").querySelectorAll(".pap-mensaje-final").forEach(el => el.remove());
+
+  // Volver atrás se puede siempre que no esté arrancando ni corriendo solo
+  // (si no hay nada para deshacer, el worker lo ignora)
+  $("pap-anterior").disabled = modo === "iniciando" || modo === "auto";
 
   switch (modo) {
     case "iniciando":

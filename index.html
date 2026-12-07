@@ -28,8 +28,8 @@
           <button id="btn-tour" class="btn-tour" title="Ver una guía rápida de la página" aria-label="Iniciar tour guiado">Guía</button>
         </div>
         <div class="header-controles">
-          <label class="config-label" for="porcentaje" title="Controla qué tan seguido el scheduler cambia de thread. En 0 tiende a dejar correr el mismo thread (más secuencial); al máximo cambia de thread con más frecuencia (más interleaving).">Probabilidad ⓘ</label>
-          <input type="range" name="porcentaje" id="porcentaje" min="0" max="6" value="0" title="Controla qué tan seguido el scheduler cambia de thread. En 0 tiende a dejar correr el mismo thread (más secuencial); al máximo cambia de thread con más frecuencia (más interleaving)." />
+          <label class="config-label" for="porcentaje" title="Probabilidad de que el scheduler cambie de thread en cada paso. En 0 cada thread corre hasta bloquearse o terminar (ejecución secuencial); al máximo cambia de thread en cada paso (máximo interleaving).">Probabilidad ⓘ</label>
+          <input type="range" name="porcentaje" id="porcentaje" min="0" max="6" value="1" title="Probabilidad de que el scheduler cambie de thread en cada paso. En 0 cada thread corre hasta bloquearse o terminar (ejecución secuencial); al máximo cambia de thread en cada paso (máximo interleaving)." />
           <span class="config-label" id="limite-label" title="Máxima cantidad de vueltas que puede dar un while/repeat. Evita que un bucle mal sincronizado (ej. una condición que ningún thread cumple) cuelgue el simulador.">Límite ⓘ</span>
           <div class="limite-ciclos-opciones" role="group" aria-labelledby="limite-label" title="Máxima cantidad de vueltas que puede dar un while/repeat. Evita que un bucle mal sincronizado (ej. una condición que ningún thread cumple) cuelgue el simulador.">
             <input type="radio" name="limite" id="limite-5" value="5" />
@@ -128,6 +128,7 @@ Thread(2){
         <button id="pap-auto" aria-label="Ejecutar automáticamente">▶ Auto</button>
         <button id="pap-manual">Manual</button>
         <button id="pap-pausa" disabled aria-label="Pausar ejecución">⏸ Pausar</button>
+        <button id="pap-anterior" aria-label="Volver un paso atrás">← Anterior</button>
         <button id="pap-siguiente" aria-label="Ejecutar siguiente paso">→ Siguiente</button>
         <button id="pap-reiniciar" aria-label="Reiniciar simulación">↺ Reiniciar</button>
         <button id="pap-cancelar" aria-label="Cancelar y volver al editor">✕ Cancelar</button>
@@ -135,6 +136,7 @@ Thread(2){
           Vel.
           <input type="range" id="pap-velocidad" min="0" max="6" value="3" disabled />
         </label>
+        <span id="pap-reproduccion" class="pap-mensaje-aviso" hidden title="Sigue exactamente el entrelazado que encontró Verificar. Con Manual tomás el control y elegís vos los threads.">Reproduciendo un camino de Verificar</span>
         <span id="pap-contador" aria-live="polite">Paso 0</span>
       </div>
     </div>

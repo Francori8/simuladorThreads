@@ -1,8 +1,8 @@
-import { ListaCircular } from "./listaCircular.js";
 import { ErrorSimulador } from "./errores.js";
 import { Instancia } from "./clase.js";
 import { InstanciaMonitor } from "./monitor.js";
 import { Canal, Request } from "./canal.js";
+import { Semaphore } from "./semaforo.js";
 
 class Instruccion {
   constructor() {
@@ -14,6 +14,11 @@ class Instruccion {
   esFinDeBloque() { return false; }
   reiniciar() { this.resuelto = false; }
   esInstruccionConBloque() { return false; }
+
+  // Para el Explorador: si el próximo micro-paso de esta instrucción solo
+  // dejaría al hilo esperando un recurso ocupado, el acceso que haría al
+  // tomarlo cuando pueda (ver Semaphore.accesoAlTomar); si no, null.
+  recursoEsperado(hilo) { return null; }
 
   toString() {
     throw new Error("Debes implementar toString() en la subclase de Instruccion");
@@ -176,21 +181,6 @@ export class Escritura extends Instruccion {
   toString() { return `${this.nombre} = ${this.valor.toString()}`; }
 }
 
-export class DeclaracionVariableLocal extends Instruccion {
-  constructor(string, funcionAMemoria) {
-    super();
-    this.escritura = string;
-    this.funcion = funcionAMemoria;
-  }
-
-  resolver(hilo) {
-    hilo.declararLocal(this.escritura, this.funcion);
-    this.resuelto = true;
-  }
-
-  toString() { return `local ${this.escritura}`; }
-}
-
 export class InicializarLocal extends Instruccion {
   constructor(nombre, expresion) {
     super();
@@ -215,21 +205,6 @@ export class InicializarLocal extends Instruccion {
   toString() { return `local ${this.nombre} = ${this.expresion}`; }
 }
 
-export class ValorFijo extends Instruccion {
-  constructor(valor) {
-    super();
-    this.valor = valor;
-  }
-
-  resolver(hilo) {
-    this.resultado = hilo.evaluar(this.valor);
-    this.resuelto = true;
-  }
-
-  resolverPuro() { return this.resultado; }
-  toString() { return `${this.valor}`; }
-}
-
 // --- Instrucciones de control ---
 
 export class Imprimir extends Instruccion {
@@ -249,6 +224,10 @@ export class Imprimir extends Instruccion {
       this.valor.resolver(hilo);
     } else {
       const v = this.valor.resolverPuro();
+      // La consola es un recurso compartido más: el orden de los print de
+      // threads distintos cambia la salida (el nombre no puede chocar con una
+      // variable, porque "<" no es válido en un identificador)
+      hilo.dependencias.escribir("<consola>");
       this.consola.log(v);
       hilo.informar("Imprimir", v);
       this.resuelto = true;
@@ -264,7 +243,10 @@ export class Condicional extends Instruccion {
     this.condicion = condicion;
   }
 
-  reiniciar() { this.condicion.reiniciar(); }
+  reiniciar() {
+    super.reiniciar();
+    this.condicion.reiniciar();
+  }
 
   resolver(hilo) {
     if (!this.condicion.estaResuelto()) {
@@ -277,104 +259,6 @@ export class Condicional extends Instruccion {
 
   esInstruccionConBloque() { return true; }
   toString() { return `if (${this.condicion.toString()}) { ... }`; }
-}
-
-export class Ciclo extends Instruccion {
-  constructor(condicion, bloque, maximo) {
-    super();
-    this.condicion = condicion;
-    this.bloque = new ListaCircular(bloque);
-    this.maximo = maximo;
-    this._evaluandoCondicion = false;
-  }
-
-  terminado() { this.resuelto = true; }
-
-  reiniciar() {
-    super.reiniciar();
-    this.maximo--;
-    this.condicion.reiniciar();
-    this._evaluandoCondicion = false;
-    // El bloque se reinicia al fin de cada vuelta en resolver()
-  }
-
-  reiniciarParaLlamada() {
-    this.resuelto = false;
-    this.condicion.reiniciar();
-    this._evaluandoCondicion = false;
-    // Reiniciar cada instrucción del bloque recursivamente
-    this.bloque.lista.forEach(i => i.reiniciarParaLlamada ? i.reiniciarParaLlamada() : i.reiniciar());
-    this.bloque.indice = 0;
-  }
-
-  resolver(hilo) {
-    if (this.maximo === 0) {
-      this.resuelto = true;
-      hilo.resolverMaximoCiclos();
-      return;
-    }
-
-    // Mientras evaluamos la condición, no ejecutar el bloque
-    if (this._evaluandoCondicion) {
-      if (!this.condicion.estaResuelto()) {
-        this.condicion.resolver(hilo);
-      } else {
-        this._evaluandoCondicion = false;
-        hilo.resolverSeguirCiclo(this.condicion.resolverPuro(), this);
-      }
-      return;
-    }
-
-    const siguiente = this.bloque.siguienteElemento();
-
-    if (siguiente.estaResuelto()) {
-      this.bloque.pasarElemento();
-      const proxima = this.bloque.siguienteElemento();
-      if (proxima.estaResuelto()) {
-        // Fin de vuelta: reiniciar bloque y pasar a evaluar condición
-        this.bloque.reiniciarTodos();
-        this._evaluandoCondicion = true;
-        this.condicion.resolver(hilo);
-      }
-    } else {
-      hilo.pushContexto(siguiente);
-      siguiente.resolver(hilo);
-      hilo.popContexto();
-    }
-  }
-
-  toString() { return `while (${this.condicion.toString()}) { ... }`; }
-}
-
-export class While extends Instruccion {
-  constructor(condicion, max) {
-    super();
-    this.condicion = condicion;
-    this.max = max;
-  }
-
-  reiniciar() {
-    super.reiniciar();
-    this.condicion.reiniciar();
-  }
-
-  reiniciarParaLlamada() {
-    this.reiniciar();
-  }
-
-  resolver(hilo) {
-    if (!this.condicion.estaResuelto()) {
-      this.condicion.resolver(hilo);
-    } else {
-      const valor = this.condicion.resolverPuro();
-      this.condicion.reiniciar();
-      hilo.resolverWhile(this.condicion, valor, this.max);
-      this.resuelto = true;
-    }
-  }
-
-  esInstruccionConBloque() { return true; }
-  toString() { return `while (${this.condicion.toString()}) { ... }`; }
 }
 
 export class Else extends Instruccion {
@@ -390,13 +274,107 @@ export class FinDeBloque extends Instruccion {
   toString() { return `}`; }
 }
 
-export class For extends Instruccion {
-  constructor(init, condicion, incremento, max) {
+// ─── Ciclos ───────────────────────────────────────────────────────────────────
+
+// Cabecera común de while, for, repeat y for-each. El cuerpo se ejecuta en la
+// misma cola del hilo que el resto del programa (igual que el de una función):
+// al entrar, la cabecera saca su cuerpo de la cola ([...instrucciones,
+// FinDeBloque], tal como lo arma el parser) y en cada vuelta lo vuelve a
+// encolar seguido de un FinDeVuelta, que pone la cabecera de nuevo al frente
+// para decidir si hay otra vuelta. Así los if/else y los ciclos anidados
+// dentro del cuerpo funcionan igual que fuera de un ciclo.
+class CabeceraCiclo extends Instruccion {
+  constructor(max) {
     super();
+    this.max = max;
+    this.cuerpo = null; // null hasta entrar al ciclo
+    this.finDeVuelta = new FinDeVuelta(this);
+  }
+
+  // Desde cero (nueva llamada a la función, nueva vuelta de un ciclo externo):
+  // la próxima vez que se ejecute vuelve a entrar al ciclo.
+  reiniciar() {
+    super.reiniciar();
+    this.cuerpo = null;
+  }
+
+  // Llamado por FinDeVuelta: la cabecera se vuelve a ejecutar para decidir otra vuelta.
+  prepararOtraVuelta() {
+    this.resuelto = false;
+  }
+
+  entrar(hilo) {
+    this.cuerpo = hilo.instruccionesHastaElFinalDeBloque();
+    this.vueltasRestantes = Number(this.max); // negativo = sin límite
+  }
+
+  // Encola una vuelta del cuerpo. Devuelve false si se alcanzó el límite de vueltas.
+  darVuelta(hilo) {
+    if (this.vueltasRestantes === 0) {
+      hilo.resolverMaximoCiclos();
+      return false;
+    }
+    this.vueltasRestantes--;
+    this.cuerpo.forEach(i => i.reiniciar());
+    this.finDeVuelta.reiniciar();
+    hilo.bloque.unshift(...this.cuerpo, this.finDeVuelta);
+    return true;
+  }
+
+  esInstruccionConBloque() { return true; }
+}
+
+// Cierra cada vuelta del cuerpo de un ciclo: le devuelve el control a la cabecera.
+class FinDeVuelta extends Instruccion {
+  constructor(cabecera) {
+    super();
+    this.cabecera = cabecera;
+  }
+
+  resolver(hilo) {
+    this.cabecera.prepararOtraVuelta();
+    hilo.bloque.unshift(this.cabecera);
+    this.resuelto = true;
+  }
+
+  toString() { return `}`; }
+}
+
+export class While extends CabeceraCiclo {
+  constructor(condicion, max) {
+    super(max);
+    this.condicion = condicion;
+  }
+
+  reiniciar() {
+    super.reiniciar();
+    this.condicion.reiniciar();
+  }
+
+  prepararOtraVuelta() {
+    super.prepararOtraVuelta();
+    this.condicion.reiniciar();
+  }
+
+  resolver(hilo) {
+    if (!this.condicion.estaResuelto()) {
+      this.condicion.resolver(hilo);
+      return;
+    }
+    if (!this.cuerpo) this.entrar(hilo);
+    if (this.condicion.resolverPuro()) this.darVuelta(hilo);
+    this.resuelto = true;
+  }
+
+  toString() { return `while (${this.condicion.toString()}) { ... }`; }
+}
+
+export class For extends CabeceraCiclo {
+  constructor(init, condicion, incremento, max) {
+    super(max);
     this.init = init;
     this.condicion = condicion;
     this.incremento = incremento;
-    this.max = max;
   }
 
   reiniciar() {
@@ -406,29 +384,38 @@ export class For extends Instruccion {
     this.incremento.reiniciar();
   }
 
+  // El init corre una sola vez, al entrar; en cada vuelta solo se re-evalúa la condición
+  prepararOtraVuelta() {
+    super.prepararOtraVuelta();
+    this.condicion.reiniciar();
+  }
+
   resolver(hilo) {
     if (!this.init.estaResuelto()) {
       this.init.resolver(hilo);
-    } else if (!this.condicion.estaResuelto()) {
-      this.condicion.resolver(hilo);
-    } else {
-      const valor = this.condicion.resolverPuro();
-      this.condicion.reiniciar();
-      hilo.resolverFor(this.condicion, this.incremento, valor, this.max);
-      this.resuelto = true;
+      return;
     }
+    if (!this.condicion.estaResuelto()) {
+      this.condicion.resolver(hilo);
+      return;
+    }
+    if (!this.cuerpo) {
+      this.entrar(hilo);
+      // El incremento corre al final de cada vuelta, antes del } que cierra el cuerpo
+      this.cuerpo.splice(this.cuerpo.length - 1, 0, this.incremento);
+    }
+    if (this.condicion.resolverPuro()) this.darVuelta(hilo);
+    this.resuelto = true;
   }
 
-  esInstruccionConBloque() { return true; }
   toString() { return `for(...) { ... }`; }
 }
 
-export class ForEach extends Instruccion {
+export class ForEach extends CabeceraCiclo {
   constructor(nombreVar, listaExpr, max) {
-    super();
+    super(max);
     this.nombreVar = nombreVar;
     this.listaExpr = listaExpr;
-    this.max = max;
   }
 
   reiniciar() {
@@ -439,137 +426,47 @@ export class ForEach extends Instruccion {
   resolver(hilo) {
     if (!this.listaExpr.estaResuelto()) {
       this.listaExpr.resolver(hilo);
-    } else {
-      const lista = this.listaExpr.resolverPuro();
-      hilo.resolverForEach(this.nombreVar, lista, this.max);
-      this.resuelto = true;
+      return;
     }
+    if (!this.cuerpo) {
+      this.entrar(hilo);
+      this.lista = this.listaExpr.resolverPuro();
+      this.indice = 0;
+    }
+    if (this.indice < this.lista.length && this.darVuelta(hilo)) {
+      hilo.escribirLocal(this.nombreVar, this.lista[this.indice]);
+      this.indice++;
+    }
+    this.resuelto = true;
   }
 
-  esInstruccionConBloque() { return true; }
   toString() { return `for(${this.nombreVar} : ${this.listaExpr}) { ... }`; }
 }
 
-export class CicloForEach extends Instruccion {
-  constructor(nombreVar, lista, bloque, maximo) {
-    super();
-    this.nombreVar = nombreVar;
-    this.lista = lista;
-    this.bloque = new ListaCircular(bloque);
-    this.indice = 0;
-    this.maximo = maximo;
-    this.varEstablecida = false;
-  }
-
-  reiniciar() {
-    super.reiniciar();
-    this.indice++;
-    this.maximo--;
-    this.bloque.reiniciarTodos();
-    this.varEstablecida = false;
-  }
-
-  resolver(hilo) {
-    if (this.maximo === 0) {
-      this.resuelto = true;
-      hilo.resolverMaximoCiclos();
-      return;
-    }
-    if (this.indice >= this.lista.length) {
-      this.resuelto = true;
-      return;
-    }
-
-    if (!this.varEstablecida) {
-      hilo.escribirLocal(this.nombreVar, this.lista[this.indice]);
-      this.varEstablecida = true;
-      return;
-    }
-
-    const siguiente = this.bloque.siguienteElemento();
-
-    if (siguiente.estaResuelto()) {
-      this.bloque.pasarElemento();
-      const proxima = this.bloque.siguienteElemento();
-      if (proxima.estaResuelto()) {
-        this.reiniciar();
-      }
-    } else {
-      hilo.pushContexto(siguiente);
-      siguiente.resolver(hilo);
-      hilo.popContexto();
-    }
-  }
-
-  toString() { return `for(${this.nombreVar} : [${this.indice}/${this.lista.length}]) { ... }`; }
-}
-
-// Bloque interno del repeat: recibe el conteo ya evaluado y va decrementando
-export class CicloRepeat extends Instruccion {
-  constructor(bloque, maximo) {
-    super();
-    this.bloque = new ListaCircular(bloque);
-    this.contador = 0;
-    this.maximo = maximo;
-  }
-
-  iniciar(n) { this.contador = n; }
-  terminado() { this.resuelto = true; }
-
-  reiniciar() {
-    super.reiniciar();
-    this.contador--;
-    this.maximo--;
-    this.bloque.reiniciarTodos();
-  }
-
-  resolver(hilo) {
-    if (this.maximo === 0) {
-      this.resuelto = true;
-      hilo.resolverMaximoCiclos();
-      return;
-    }
-    if (this.contador <= 0) {
-      this.resuelto = true;
-      return;
-    }
-
-    const siguiente = this.bloque.siguienteElemento();
-
-    if (siguiente.estaResuelto()) {
-      this.bloque.pasarElemento();
-      const proxima = this.bloque.siguienteElemento();
-      if (proxima.estaResuelto()) {
-        this.reiniciar();
-      }
-    } else {
-      hilo.pushContexto(siguiente);
-      siguiente.resolver(hilo);
-      hilo.popContexto();
-    }
-  }
-
-  toString() { return `repeat(${this.contador}) { ... }`; }
-}
-
-export class Repeat extends Instruccion {
+export class Repeat extends CabeceraCiclo {
   constructor(cantidadExpr, max) {
-    super();
+    super(max);
     this.cantidadExpr = cantidadExpr;
-    this.max = max;
+  }
+
+  reiniciar() {
+    super.reiniciar();
+    this.cantidadExpr.reiniciar();
   }
 
   resolver(hilo) {
     if (!this.cantidadExpr.estaResuelto()) {
       this.cantidadExpr.resolver(hilo);
-    } else {
-      const n = this.cantidadExpr.resolverPuro();
-      hilo.resolverRepeat(n, this.max);
-      this.resuelto = true;
+      return;
     }
+    if (!this.cuerpo) {
+      this.entrar(hilo);
+      this.pendientes = this.cantidadExpr.resolverPuro();
+    }
+    if (this.pendientes > 0 && this.darVuelta(hilo)) this.pendientes--;
+    this.resuelto = true;
   }
 
-  esInstruccionConBloque() { return true; }
   toString() { return `repeat(${this.cantidadExpr.toString()}) { ... }`; }
 }
 
@@ -789,6 +686,7 @@ export class AccesoMetodo extends Instruccion {
     const args = this.argsExprs.map(a => a.resolverPuro());
     // Acceso a campo de Request
     if (obj instanceof Request) {
+      hilo.dependencias.leer(obj, this.metodo); // un Request puede compartirse por canal
       this.resultado = obj.getCampo(this.metodo);
       hilo.informar("Lectura", `${this.objetoExpr}.${this.metodo} : ${this.resultado}`);
       this.resuelto = true;
@@ -1086,6 +984,12 @@ export class Acquire extends Instruccion {
     this.resuelto = true;
   }
 
+  recursoEsperado() {
+    if (this.resuelto || !this.semExpr.estaResuelto()) return null;
+    const sem = this.semExpr.resolverPuro();
+    return sem instanceof Semaphore ? sem.accesoAlTomar() : null;
+  }
+
   toString() { return `${this.semExpr}.acquire()`; }
 }
 
@@ -1117,7 +1021,8 @@ export class Release extends Instruccion {
 // ─── Monitor ──────────────────────────────────────────────────────────────────
 
 // Intenta tomar el lock del monitor al entrar a un método.
-// Si el lock está libre → lo toma y sigue. Si está ocupado → bloquea el thread.
+// Si el lock está libre → lo toma y sigue. Si está ocupado → el thread espera, y
+// cuando el lock se suelte vuelve a intentar (compitiendo con los demás).
 // No se marca resuelta hasta que el thread efectivamente tiene el lock.
 export class EntradaMonitor extends Instruccion {
   constructor(instanciaExpr) {
@@ -1139,69 +1044,67 @@ export class EntradaMonitor extends Instruccion {
     if (!(inst instanceof InstanciaMonitor)) {
       throw ErrorSimulador.runtime(`Se esperaba un monitor`);
     }
-    // intentarTomarLock devuelve true si tomó el lock, false si quedó bloqueado
-    const ok = inst.intentarTomarLock(hilo, this);
-    if (ok) this.resuelto = true;
-    // Si no ok, el thread quedó bloqueado — esta instrucción NO se marca resuelta.
-    // Cuando el monitor libere el lock y despierte este thread, llamará a resolverComoDesbloqueado()
+    // intentarTomarLock devuelve true si tomó el lock, false si quedó esperando
+    if (inst.intentarTomarLock(hilo)) this.resuelto = true;
   }
 
-  resolverComoDesbloqueado() { this.resuelto = true; }
+  recursoEsperado(hilo) {
+    if (this.resuelto || !this.instanciaExpr.estaResuelto()) return null;
+    const inst = this.instanciaExpr.resolverPuro();
+    return inst instanceof InstanciaMonitor ? inst.accesoAlTomar(hilo) : null;
+  }
+
   toString() { return `[EntradaMonitor]`; }
 }
 
-// Libera el lock del monitor al salir del método.
-export class SalidaMonitor extends Instruccion {
-  constructor(instanciaMonitor) {
-    super();
-    this.instanciaMonitor = instanciaMonitor; // referencia directa a InstanciaMonitor
-  }
-
-  resolver(hilo) {
-    this.instanciaMonitor.liberarLock(hilo);
-    this.resuelto = true;
-  }
-
-  toString() { return `[SalidaMonitor]`; }
-}
-
 // wait() — suelta el lock y encola el thread en la variable de condición.
+// Cuando lo notifican compite por el lock con los demás; la instrucción
+// termina recién cuando lo recupera.
 export class Wait extends Instruccion {
   constructor(condicionExpr) {
     super();
     this.condicionExpr = condicionExpr; // expresión que resuelve a VariableCondicion
+    this.notificada = false;
   }
 
   reiniciar() {
     super.reiniciar();
     this.condicionExpr.reiniciar();
+    this.notificada = false;
   }
+
+  // Llamado por notify()/notifyAll()
+  notificar() { this.notificada = true; }
 
   resolver(hilo) {
     if (!this.condicionExpr.estaResuelto()) {
       this.condicionExpr.resolver(hilo);
       return;
     }
-    const vc            = this.condicionExpr.resolverPuro();
-    const instMonitor   = hilo.getMonitorActivo();
-    hilo.informar("Wait", `esperando en condición`);
-    // Soltar el lock antes de encolar
-    instMonitor.lock = null;
-    // Despertar a un thread que esperaba el lock (si hay)
-    if (instMonitor.colaLock.length > 0) {
-      instMonitor.colaLock.sort(() => Math.random() - 0.5);
-      const { hilo: sig, instruccion } = instMonitor.colaLock.shift();
-      instMonitor.lock = sig;
-      sig.despertarEnMonitor(instruccion);
-      sig.informar("MonitorEntra", `${instMonitor.nombreMonitor} — lock tomado`);
+    const instMonitor = hilo.getMonitorActivo();
+    if (this.notificada) {
+      // Ya lo notificaron y lo despertaron: vuelve a intentar tomar el lock,
+      // con la re-entrada que tenía al esperar (wait dentro de un método
+      // llamado desde otro método del mismo monitor)
+      if (instMonitor.intentarTomarLock(hilo)) {
+        instMonitor.profundidad = this.profundidad;
+        this.resuelto = true;
+      }
+      return;
     }
-    // Encolar este thread en la variable de condición (queda bloqueado)
-    vc.encolar(hilo, this);
-    // NO marcar resuelta — el thread está bloqueado.
-    // resolverComoDesbloqueado() se llama cuando notify() lo despierta.
+    hilo.informar("Wait", `esperando en condición`);
+    hilo.dependencias.escribir(instMonitor);
+    this.profundidad = instMonitor.profundidad;
+    instMonitor.soltar();
+    this.condicionExpr.resolverPuro().encolar(hilo, this);
   }
 
-  resolverComoDesbloqueado() { this.resuelto = true; }
+  // Ya notificado, el próximo paso vuelve a intentar tomar el lock
+  recursoEsperado(hilo) {
+    if (this.resuelto || !this.notificada || !this.condicionExpr.estaResuelto()) return null;
+    return hilo.getMonitorActivo()?.accesoAlTomar(hilo) ?? null;
+  }
+
   toString() { return `wait()`; }
 }
 
@@ -1390,31 +1293,6 @@ export class NuevoRequest extends Instruccion {
   toString() { return `new Request()`; }
 }
 
-// r.campo — lectura de campo de un Request
-export class LecturaCampo extends Instruccion {
-  constructor(objExpr, campo) {
-    super();
-    this.objExpr = objExpr;
-    this.campo   = campo;
-  }
-
-  reiniciar() {
-    super.reiniciar();
-    this.objExpr.reiniciar();
-  }
-
-  resolver(hilo) {
-    if (!this.objExpr.estaResuelto()) { this.objExpr.resolver(hilo); return; }
-    const obj = this.objExpr.resolverPuro();
-    this.resultado = obj.getCampo(this.campo);
-    hilo.informar("Lectura", `${this.objExpr}.${this.campo} : ${this.resultado}`);
-    this.resuelto = true;
-  }
-
-  resolverPuro() { return this.resultado; }
-  toString() { return `${this.objExpr}.${this.campo}`; }
-}
-
 // r.campo = expr — escritura de campo de un Request
 export class EscrituraCampo extends Instruccion {
   constructor(objExpr, campo, valorExpr) {
@@ -1435,6 +1313,7 @@ export class EscrituraCampo extends Instruccion {
     if (!this.valorExpr.estaResuelto()) { this.valorExpr.resolver(hilo); return; }
     const obj   = this.objExpr.resolverPuro();
     const valor = this.valorExpr.resolverPuro();
+    hilo.dependencias.escribir(obj, this.campo);
     obj.setCampo(this.campo, valor);
     hilo.informar("Escritura", `${this.objExpr}.${this.campo} = ${valor}`);
     this.resuelto = true;
@@ -1458,7 +1337,7 @@ export class LanzarThreads extends Instruccion {
     for (const def of this.threadDefs) {
       const num = isNaN(Number(def.rawNum)) ? hilo.leer(def.rawNum) : Number(def.rawNum);
       for (let i = 0; i < num; i++) {
-        hilo.estadoGlobal.lanzarHiloHijo(hilo, def.nombre, def.instruccionesFn());
+        hilo.estadoGlobal.lanzarHiloHijo(hilo, def.nombre, def.instruccionesFn(), i);
       }
     }
     hilo.informar("LanzaThreads", `${this.threadDefs.map(d => `Thread(${d.rawNum})`).join(", ")}`);

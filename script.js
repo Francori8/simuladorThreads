@@ -3,6 +3,7 @@ import { iniciarModoStepByStep, cerrarModoStepByStep } from "./pasoapaso.js";
 import { iniciarVerificacion, cancelarVerificacion } from "./verificar.js";
 import { iniciarTour } from "./tour.js";
 import { generarLinkCompartir, leerCodigoDesdeUrl } from "./compartir.js";
+import { renderTraza } from "./traza.js";
 
 const PASOS_TOUR = [
   {
@@ -44,7 +45,7 @@ const PASOS_TOUR = [
   {
     selector: "#porcentaje",
     titulo: "Probabilidad de cambio de thread",
-    texto: "Controla qué tan seguido el scheduler cambia de thread: más interleaving o más ejecución secuencial.",
+    texto: "Probabilidad de cambiar de thread en cada paso: en 0 cada thread corre hasta terminar o bloquearse; más arriba, más interleaving (y más race conditions visibles).",
     posicion: "bottom",
   },
 ];
@@ -72,6 +73,12 @@ const PASOS_TOUR_PASOAPASO = [
     selector: "#pap-siguiente",
     titulo: "Siguiente",
     texto: "Avanza un solo paso a la vez, para seguir la ejecución con detalle.",
+    posicion: "top",
+  },
+  {
+    selector: "#pap-anterior",
+    titulo: "Anterior",
+    texto: "Vuelve un paso atrás: la ejecución se repite igual hasta el paso anterior, así podés mirar de nuevo qué pasó (también después de un deadlock).",
     posicion: "top",
   },
 ];
@@ -121,8 +128,12 @@ function cargar() {
     );
     tourAlAparecer("#pap-threads .pap-thread-card", PASOS_TOUR_PASOAPASO, "tour-pasoapaso-visto");
   });
-  $("#btn-copiar-traza").addEventListener("click", () => {
-    navigator.clipboard.writeText(ultimaTrazaTexto);
+  $("#btn-copiar-traza").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(ultimaTrazaTexto);
+    } catch {
+      mostrarAviso("No se pudo copiar al portapapeles (el navegador no dio permiso).");
+    }
   });
   $("#btn-verificar").addEventListener("click", () => {
     iniciarVerificacion($("#codigo").value, limiteDeRepeticionesActual());
@@ -171,7 +182,13 @@ function cargar() {
   const textoOriginalBtnCompartir = btnCompartir.textContent;
   btnCompartir.addEventListener("click", async () => {
     const link = await generarLinkCompartir($("#codigo").value);
-    await navigator.clipboard.writeText(link);
+    try {
+      await navigator.clipboard.writeText(link);
+    } catch {
+      // Sin permiso de portapapeles: mostrar el link para copiarlo a mano
+      mostrarAviso(`No se pudo copiar al portapapeles. Copiá este link:\n${link}`);
+      return;
+    }
     btnCompartir.textContent = "¡Copiado!";
     setTimeout(() => { btnCompartir.textContent = textoOriginalBtnCompartir; }, 1500);
   });
@@ -263,13 +280,13 @@ function ejecutarYRenderizar({
     });
 
     if (!data.ok) {
-      elTraza.innerHTML = (data.traza ?? []).join("");
+      renderTraza(elTraza, data.traza ?? []);
       onError(data.error);
       return;
     }
 
     renderVariables(elVariables, data.variables ?? [], data.historialVariables ?? {});
-    elTraza.innerHTML = (data.traza ?? []).join("");
+    renderTraza(elTraza, data.traza ?? []);
     onFinOk(data);
   };
 
@@ -387,6 +404,7 @@ function iniciarComparacion() {
     workerActual.terminate();
     workerActual = null;
   }
+  cerrarModoStepByStep(); // si Paso a paso estaba abierto, quedaban los dos paneles encimados
   ocultarError();
 
   $("main").hidden = true;

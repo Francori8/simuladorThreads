@@ -7,17 +7,17 @@ import { Clase } from "./clase.js";
 import { Monitor } from "./monitor.js";
 import {
   Sumar, Restar, Multiplicar, Dividir, Modulo,
-  Imprimir, ValorFijo, Literal, ListaLiteral, AccesoMetodo,
+  Imprimir, Literal, ListaLiteral, AccesoMetodo,
   Escritura, Lectura,
   Igualdad, Desigualdad, FinDeBloque, Condicional, Else,
-  DeclaracionVariableLocal, InicializarLocal,
+  InicializarLocal,
   While, Mayor, MayorOIgual, Menor, MenorOIgual,
   YLogico, OLogico, Repeat, For, ForEach,
   LecturaIndexada, EscrituraIndexada, Maximo, Negacion, GetId, GetIndex,
   LlamadaFuncion, LlamadaMetodo, NuevaInstancia, LecturaThis, Return,
   Acquire, Release,
-  EntradaMonitor, SalidaMonitor, Wait, Notify, NotifyAll, LecturaCondicion,
-  Send, Receive, NuevoCanal, NuevoRequest, LecturaCampo, EscrituraCampo,
+  EntradaMonitor, Wait, Notify, NotifyAll, LecturaCondicion,
+  Send, Receive, NuevoCanal, NuevoRequest, EscrituraCampo,
   LanzarThreads, Sleep,
 } from "./instrucciones.js";
 import { Canal } from "./canal.js";
@@ -76,10 +76,40 @@ function legible(tipo) {
   return NOMBRES_TOKEN[tipo] ?? `'${tipo}'`;
 }
 
+// ─── Valores calculables antes de que arranquen los threads ──────────────────
+
+const SIN_VALOR = Symbol("sin valor");
+
+// Valor de una expresión que se puede calcular al declarar, antes de que haya
+// threads (valores iniciales de globales y atributos, constructores de
+// instancias globales): literales, listas, operaciones, y nombres que estén en
+// `conocidos` (globales declaradas más arriba, parámetros...). SIN_VALOR si no.
+function valorConstante(expr, conocidos) {
+  if (expr instanceof Literal) return expr.valor;
+  if (expr instanceof Lectura) return conocidos.has(expr.variable) ? conocidos.get(expr.variable) : SIN_VALOR;
+  if (expr instanceof ListaLiteral) {
+    const valores = expr.elementos.map(e => valorConstante(e, conocidos));
+    return valores.includes(SIN_VALOR) ? SIN_VALOR : valores;
+  }
+  if (expr instanceof Negacion) {
+    const valor = valorConstante(expr.expr, conocidos);
+    return valor === SIN_VALOR ? SIN_VALOR : !valor;
+  }
+  if (typeof expr.operar === "function") { // operaciones aritméticas, comparaciones, && y ||
+    const a = valorConstante(expr.izq, conocidos);
+    const b = valorConstante(expr.der, conocidos);
+    return a === SIN_VALOR || b === SIN_VALOR ? SIN_VALOR : expr.operar(a, b);
+  }
+  return SIN_VALOR;
+}
+
+// Parser.declarados() por lista de tokens (que se reusa, ver tokenizar)
+const declaradosPorTokens = new WeakMap();
+
 // ─── Parser recursivo descendente ────────────────────────────────────────────
 
 class Parser {
-  constructor(tokens, mem, consola, limite, funciones = {}, clases = {}, monitores = {}, textoRaw = null) {
+  constructor(tokens, mem, consola, limite, funciones = {}, clases = {}, monitores = {}, textoRaw = null, fuente = textoRaw) {
     this.tokens    = tokens;
     this.pos       = 0;
     this.mem       = mem;
@@ -88,7 +118,62 @@ class Parser {
     this.funciones = funciones; // tabla compartida: nombre -> { params, instrucciones }
     this.clases    = clases;    // tabla compartida: nombre -> Clase
     this.monitores = monitores; // tabla compartida: nombre -> Monitor
-    this.textoRaw  = textoRaw;  // fuente original para re-parseo de threads dinámicos
+    this.textoRaw  = textoRaw;  // programa completo: de ahí salen las definiciones al re-parsear threads dinámicos
+    this.fuente    = fuente;    // texto del que salieron estos tokens (el programa, o el bloque de un thread dinámico)
+    this.globalesConocidas = new Map(); // globales ya declaradas: nombre -> valor inicial (ver valorConstante)
+    this.tipoActual = null;             // clase o monitor cuyo cuerpo se está parseando
+  }
+
+  // Funciones y métodos declarados en todo el programa, juntados antes de
+  // parsear los cuerpos: así una función se puede llamar desde más arriba de
+  // donde se declara, y un método puede llamar a otro del mismo objeto sin `this.`
+  declarados() {
+    let declarados = declaradosPorTokens.get(this.tokens);
+    if (!declarados) {
+      declarados = { funciones: new Set(), metodos: new Map() }; // metodos: tipo -> Set de nombres
+      let profundidad = 0;
+      let tipo = null;
+      this.tokens.forEach((tok, i) => {
+        if (tok.type === TK.LBRACE) profundidad++;
+        else if (tok.type === TK.RBRACE && --profundidad === 0) tipo = null;
+        else if ((tok.type === TK.CLASS || tok.type === TK.MONITOR) && profundidad === 0) {
+          tipo = this.tokens[i + 1]?.value;
+          declarados.metodos.set(tipo, new Set());
+        } else if (tok.type === TK.FUNCTION) {
+          const posNombre = this.isType(this.tokens[i + 1]?.type) ? i + 2 : i + 1; // tipo de retorno opcional
+          const nombre = this.tokens[posNombre]?.value;
+          if (profundidad === 0) declarados.funciones.add(nombre);
+          else if (profundidad === 1 && tipo) declarados.metodos.get(tipo).add(nombre);
+        }
+      });
+      declaradosPorTokens.set(this.tokens, declarados);
+    }
+    return declarados;
+  }
+
+  // Expresión que tiene que poder calcularse antes de que arranquen los
+  // threads (ver valorConstante). `que`: para el mensaje de error.
+  parseValorConstante(que, conocidos = this.globalesConocidas) {
+    const tok = this.peek();
+    const valor = valorConstante(this.parseExpr(), conocidos);
+    if (valor === SIN_VALOR) {
+      throw ErrorSimulador.parse(
+        `${que} tiene que poder calcularse antes de que arranquen los threads: solo valen literales, operaciones y globales declaradas más arriba`,
+        tok.line
+      );
+    }
+    return valor;
+  }
+
+  // Argumentos de una llamada, con el "(" ya consumido: hasta el ")" inclusive
+  parseArgumentos() {
+    const args = [];
+    while (!this.check(TK.RPAREN) && !this.check(TK.EOF)) {
+      args.push(this.parseExpr());
+      this.match(TK.COMMA);
+    }
+    this.expect(TK.RPAREN);
+    return args;
   }
 
   // ── Utilidades de navegación ───────────────────────────────────────────────
@@ -119,10 +204,6 @@ class Parser {
            type === TK.TYPE_SEMAPHORE || type === TK.TYPE_CHANNEL;
   }
 
-  isSemaphoreType() {
-    return this.check(TK.TYPE_SEMAPHORE);
-  }
-
   // ── Top-level ──────────────────────────────────────────────────────────────
 
   parseProgram() {
@@ -132,7 +213,9 @@ class Parser {
     while (!this.check(TK.EOF)) {
       if (this.check(TK.GLOBAL)) {
         this.advance();
-        globals.push(this.parseGlobalDecl());
+        const global = this.parseGlobalDecl();
+        this.globalesConocidas.set(global.name, global.value);
+        globals.push(global);
       } else if (this.check(TK.THREAD)) {
         threads.push(this.parseThread());
       } else if (this.check(TK.FUNCTION) || this.check(TK.ATOMIC)) {
@@ -143,8 +226,12 @@ class Parser {
         this.parseMonitor();
       } else if (this.check(TK.PROCESS)) {
         threads.push(this.parseProcess());
-      } else {
-        this.advance();
+      } else if (!this.match(TK.SEMICOLON)) {
+        const tok = this.peek();
+        throw ErrorSimulador.parse(
+          `No se esperaba ${tok.type === TK.IDENT ? `"${tok.value}"` : legible(tok.type)} acá: el programa se arma con global, Thread, process, function, class y monitor`,
+          tok.line
+        );
       }
     }
 
@@ -156,6 +243,7 @@ class Parser {
     this.expect(TK.CLASS);
     const nombre = this.expect(TK.IDENT).value;
     this.expect(TK.LBRACE);
+    this.tipoActual = nombre;
 
     const atributosDefault = {};
     const metodos = {};
@@ -180,7 +268,7 @@ class Parser {
             // local NombreClase attr = new NombreClase(args)
             valorDefault = this._parseNewInstanciaEager(this.clases[tipoClaseAtributo]);
           } else {
-            valorDefault = this.parseLiteralValue();
+            valorDefault = this.parseValorConstante(`El valor inicial del atributo "${attrNombre}"`);
           }
         }
         this.match(TK.SEMICOLON);
@@ -219,10 +307,11 @@ class Parser {
         metodos[metodoNombre] = { params, instrucciones };
 
       } else {
-        this.advance(); // ignorar tokens desconocidos dentro de la clase
+        this.errorEnCuerpoDeTipo("una clase");
       }
     }
     this.expect(TK.RBRACE);
+    this.tipoActual = null;
 
     this.clases[nombre] = new Clase(nombre, atributosDefault, metodos, constructorDef);
   }
@@ -232,6 +321,7 @@ class Parser {
     this.expect(TK.MONITOR);
     const nombre = this.expect(TK.IDENT).value;
     this.expect(TK.LBRACE);
+    this.tipoActual = nombre;
 
     const atributosDefault = {};
     const metodos          = {};
@@ -250,7 +340,7 @@ class Parser {
         if (this.isType(this.peek().type)) this.advance();
         const attrNombre = this.expect(TK.IDENT).value;
         let valorDefault = null;
-        if (this.match(TK.ASSIGN)) valorDefault = this.parseLiteralValue();
+        if (this.match(TK.ASSIGN)) valorDefault = this.parseValorConstante(`El valor inicial del atributo "${attrNombre}"`);
         this.match(TK.SEMICOLON);
         atributosDefault[attrNombre] = valorDefault;
 
@@ -283,12 +373,21 @@ class Parser {
         metodos[metodoNombre] = { params, instrucciones: this.parseBody() };
 
       } else {
-        this.advance();
+        this.errorEnCuerpoDeTipo("un monitor");
       }
     }
     this.expect(TK.RBRACE);
+    this.tipoActual = null;
 
     this.monitores[nombre] = new Monitor(nombre, atributosDefault, metodos, constructorDef, condiciones);
+  }
+
+  errorEnCuerpoDeTipo(queEs) {
+    const tok = this.peek();
+    throw ErrorSimulador.parse(
+      `No se esperaba ${tok.type === TK.IDENT ? `"${tok.value}"` : legible(tok.type)} acá: dentro de ${queEs} van atributos (local), constructor y métodos (function)`,
+      tok.line
+    );
   }
 
   parseGlobalDecl() {
@@ -344,94 +443,65 @@ class Parser {
 
     const name = this.expect(TK.IDENT).value;
     let value;
-    if (this.match(TK.ASSIGN)) value = this.parseLiteralValue();
+    if (this.match(TK.ASSIGN)) value = this.parseValorConstante(`El valor inicial de "${name}"`);
     this.match(TK.SEMICOLON);
     return { name, value };
   }
 
-  // Parsea new NombreClase(args) de forma eager (para variables globales).
-  // El constructor no se ejecuta aquí — los atributos quedan en su valor default.
-  // Los args del constructor se evalúan como literales.
+  // new NombreClase(args) para una instancia global (o el valor inicial de un
+  // atributo): se crea en el momento de declararla, antes de que arranquen
+  // los threads, y su constructor corre ahí mismo (ver _ejecutarConstructorEager).
   _parseNewInstanciaEager(clase) {
-    this.expect(TK.NEW);
+    const linea = this.expect(TK.NEW).line;
     this.expect(TK.IDENT); // consume el nombre de la clase otra vez
     this.expect(TK.LPAREN);
-    const args = [];
-    while (!this.check(TK.RPAREN) && !this.check(TK.EOF)) {
-      args.push(this.parseLiteralValue());
-      this.match(TK.COMMA);
-    }
-    this.expect(TK.RPAREN);
-    // Crear instancia con atributos default. El constructor se saltea para globales
-    // porque se ejecuta antes de que los hilos existan. Para la semántica educativa
-    // esto es aceptable: el constructor puede usarse en locales donde hay interleaving.
+    const args = this._parseArgumentosConstantes(clase.nombre);
     const instancia = clase.instanciar();
-    // Aplicar constructor en forma eager si existe y solo usa literales
-    if (clase.constructorDef) {
-      const ctor = clase.constructorDef;
-      // Ejecutar las instrucciones del constructor de forma eager (sin hilo)
-      // usando una mini-memoria para los parámetros
-      const miniMem = new Memoria();
-      ctor.params.forEach((p, i) => miniMem.agregarVariable(p, args[i] ?? null));
-      this._ejecutarConstructorEager(ctor.instrucciones, instancia.memoriaInstancia, miniMem);
-    }
+    if (clase.constructorDef) this._ejecutarConstructorEager(clase.constructorDef, args, instancia.memoriaInstancia, clase.nombre, linea);
     return instancia;
   }
 
-  // Ejecuta instrucciones simples de un constructor en forma eager (sin scheduler).
-  // Solo soporta asignaciones directas de literales o parámetros — suficiente para inicialización.
-  _ejecutarConstructorEager(instrucciones, memInstancia, memParams) {
-    for (const instr of instrucciones) {
-      // Solo procesamos Escritura o InicializarLocal simples
-      const s = instr.toString();
-      // Estrategia simple: evaluar cada instrucción con un mini-evaluador
-      if (instr.constructor.name === 'Escritura' || instr.constructor.name === 'InicializarLocal') {
-        const nombre = instr.nombre ?? instr.nombre;
-        // Intentar resolver el valor como literal o parámetro
-        const expr = instr.valor ?? instr.expresion;
-        const valor = this._resolverExprEager(expr, memInstancia, memParams);
-        if (valor !== undefined) {
-          memInstancia.agregarVariable(nombre, valor);
-        }
-      }
-    }
-  }
-
-  _resolverExprEager(expr, memInstancia, memParams) {
-    if (!expr) return undefined;
-    const tipo = expr.constructor.name;
-    if (tipo === 'Literal') return expr.valor;
-    if (tipo === 'Lectura') {
-      const n = expr.variable;
-      if (memParams.hayVariable(n)) return memParams.verValor(n);
-      if (memInstancia.hayVariable(n)) return memInstancia.verValor(n);
-      return undefined;
-    }
-    if (tipo === 'Sumar') {
-      const a = this._resolverExprEager(expr.izq, memInstancia, memParams);
-      const b = this._resolverExprEager(expr.der, memInstancia, memParams);
-      return (a !== undefined && b !== undefined) ? a + b : undefined;
-    }
-    if (tipo === 'Restar') {
-      const a = this._resolverExprEager(expr.izq, memInstancia, memParams);
-      const b = this._resolverExprEager(expr.der, memInstancia, memParams);
-      return (a !== undefined && b !== undefined) ? a - b : undefined;
-    }
-    return undefined;
-  }
-
-  // new NombreMonitor(args) eager — crea la instancia antes de lanzar hilos
+  // new NombreMonitor(args) para un monitor global: igual que una instancia global
   _parseNewMonitorEager(monitor) {
-    this.expect(TK.NEW);
+    const linea = this.expect(TK.NEW).line;
     this.expect(TK.IDENT); // consume el nombre del monitor
     this.expect(TK.LPAREN);
+    const args = this._parseArgumentosConstantes(monitor.nombre);
+    const instancia = monitor.instanciar();
+    if (monitor.constructorDef) this._ejecutarConstructorEager(monitor.constructorDef, args, instancia.memoriaInstancia, monitor.nombre, linea);
+    return instancia;
+  }
+
+  _parseArgumentosConstantes(nombreTipo) {
     const args = [];
     while (!this.check(TK.RPAREN) && !this.check(TK.EOF)) {
-      args.push(this.parseLiteralValue());
+      args.push(this.parseValorConstante(`Cada argumento de new ${nombreTipo}(...)`));
       this.match(TK.COMMA);
     }
     this.expect(TK.RPAREN);
-    return monitor.instanciar();
+    return args;
+  }
+
+  // Corre el constructor de una instancia global al declararla. Como todavía
+  // no hay threads, solo puede asignar atributos y variables locales con
+  // valores calculables en ese momento (ver valorConstante).
+  _ejecutarConstructorEager(def, args, memInstancia, nombreTipo, linea) {
+    const conocidos = new Map(this.globalesConocidas);
+    for (const variable of memInstancia.contenido) conocidos.set(variable.nombre, variable.valor);
+    def.params.forEach((p, i) => conocidos.set(p, args[i] ?? null));
+
+    for (const instr of def.instrucciones) {
+      const asigna = instr instanceof Escritura || instr instanceof InicializarLocal;
+      const valor = asigna ? valorConstante(instr instanceof Escritura ? instr.valor : instr.expresion, conocidos) : SIN_VALOR;
+      if (valor === SIN_VALOR) {
+        throw ErrorSimulador.parse(
+          `El constructor de ${nombreTipo} corre antes de que arranquen los threads (la instancia es global), así que solo puede asignar atributos con valores calculables en ese momento: "${instr}" no se puede`,
+          linea
+        );
+      }
+      conocidos.set(instr.nombre, valor);
+      if (instr instanceof Escritura && memInstancia.hayVariable(instr.nombre)) memInstancia.agregarVariable(instr.nombre, valor);
+    }
   }
 
   // new Semaphore(permisos, fuerte?)
@@ -463,30 +533,6 @@ class Parser {
     }
     this.expect(TK.RPAREN);
     return Array.from({ length: cantidad }, () => new Semaphore(permisos, fuerte));
-  }
-
-  // Evalúa un literal de forma eager (para inicialización de globales)
-  parseLiteralValue() {
-    const tok = this.peek();
-    if (tok.type === TK.NUMBER) { this.advance(); return tok.value; }
-    if (tok.type === TK.STRING) { this.advance(); return tok.value; }
-    if (tok.type === TK.BOOL)   { this.advance(); return tok.value; }
-    if (tok.type === TK.MINUS)  { this.advance(); return -this.parseLiteralValue(); }
-    if (tok.type === TK.LBRACKET) {
-      this.advance();
-      const items = [];
-      while (!this.check(TK.RBRACKET) && !this.check(TK.EOF)) {
-        items.push(this.parseLiteralValue());
-        this.match(TK.COMMA);
-      }
-      this.expect(TK.RBRACKET);
-      return items;
-    }
-    if (tok.type === TK.IDENT) {
-      this.advance();
-      return this.mem.hayVariable(tok.value) ? this.mem.verValor(tok.value) : tok.value;
-    }
-    throw ErrorSimulador.parse(`Valor inválido: '${tok.value}'`, tok.line);
   }
 
   parseFunction() {
@@ -570,26 +616,19 @@ class Parser {
     this.expect(TK.RPAREN);
     this.expect(TK.LBRACE);
 
-    // Anotar rango de líneas del bloque para extraer del textoRaw
-    const lineaInicio = this.peek().line; // primera línea del contenido
-    const posInicio   = this.pos;
-
     // Contar llaves para encontrar el RBRACE que cierra este bloque
+    const posInicio = this.pos;
     let depth = 1, posFin = this.pos;
     while (depth > 0 && posFin < this.tokens.length) {
       if (this.tokens[posFin].type === TK.LBRACE) depth++;
       if (this.tokens[posFin].type === TK.RBRACE) depth--;
       posFin++;
     }
-    const lineaFin = this.tokens[posFin - 2]?.line ?? lineaInicio; // último token antes del RBRACE
-
-    // Extraer el texto del bloque desde textoRaw usando líneas
-    let textoBloque = '';
-    if (this.textoRaw) {
-      const lineas = this.textoRaw.split('\n');
-      // líneas son 1-indexed en el lexer
-      textoBloque = lineas.slice(lineaInicio - 1, lineaFin).join('\n');
-    }
+    // El texto entre las llaves, recortado del texto del que salieron estos
+    // tokens (no del programa completo: si este thread está dentro de otro
+    // thread dinámico, los tokens salen del bloque re-parseado de ese)
+    const cierre = this.tokens[posFin - 1];
+    const textoBloque = this.fuente ? this.fuente.slice(this.tokens[posInicio].inicio, cierre.inicio) : '';
 
     const instrucciones = this.parseBlock(); // FinDeBloque sentinel al final
     return { rawNum, nombre, instrucciones, textoBloque };
@@ -614,7 +653,17 @@ class Parser {
 
   // ── Statements ─────────────────────────────────────────────────────────────
 
+  // Cada instrucción guarda la línea donde empieza su sentencia, para ubicar
+  // los errores de ejecución (ver Hilo.ejecutarPaso). Las de un bloque ya
+  // traen la suya; el if/while/... y su "}" se quedan con la de la cabecera.
   parseStatement() {
+    const linea = this.peek().line;
+    const instrucciones = this.parseSentencia();
+    for (const instr of instrucciones) instr.linea ??= linea;
+    return instrucciones;
+  }
+
+  parseSentencia() {
     const tok = this.peek();
 
     switch (tok.type) {
@@ -643,14 +692,14 @@ class Parser {
     // Wrapeamos en "Thread(1){ <bloque> }" para poder parsearlo como programa completo
     const instruccionesFn = () => {
       const wrapper = `Thread(1){\n${textoBloque}\n}`;
-      const tk2 = new Lexer(wrapper).tokenize();
+      const tk2 = tokenizar(wrapper);
       const fc2 = {}, cl2 = {}, mo2 = {};
       // Heredar definiciones de clases/monitores/funciones del contexto actual
       if (textoRaw) {
-        const tkCtx = new Lexer(textoRaw).tokenize();
+        const tkCtx = tokenizar(textoRaw);
         new Parser(tkCtx, mem, consola, limite, fc2, cl2, mo2, textoRaw).parseProgram();
       }
-      const p2 = new Parser(tk2, mem, consola, limite, fc2, cl2, mo2, textoRaw);
+      const p2 = new Parser(tk2, mem, consola, limite, fc2, cl2, mo2, textoRaw, wrapper);
       const { threads: t2 } = p2.parseProgram();
       return t2[0]?.instrucciones ?? [];
     };
@@ -941,13 +990,12 @@ class Parser {
           expr = new Send(expr, arg);
         } else if (method === 'receive') {
           expr = new Receive(expr);
-        } else if (method === 'wait') {
-          // condicion.wait() o this.wait() — la expr es la condición o el monitor
-          expr = new Wait(new LecturaCondicion('_default'));
-        } else if (method === 'notify') {
-          expr = new Notify(new LecturaCondicion('_default'));
-        } else if (method === 'notifyAll') {
-          expr = new NotifyAll(new LecturaCondicion('_default'));
+        } else if (method === 'wait' || method === 'notify' || method === 'notifyAll') {
+          // condicion.wait() usa esa variable de condición; this.wait() usa la implícita del monitor
+          const condicion = new LecturaCondicion(expr instanceof Lectura ? expr.variable : '_default');
+          expr = method === 'wait'   ? new Wait(condicion)
+               : method === 'notify' ? new Notify(condicion)
+               :                       new NotifyAll(condicion);
         } else if (tieneLlamada) {
           // Con paréntesis: puede ser método de instancia o método built-in (length, etc.)
           // LlamadaMetodo hace dispatch en runtime según el tipo del objeto
@@ -1067,23 +1115,16 @@ class Parser {
           this.expect(TK.RPAREN);
           return new NotifyAll(new LecturaCondicion('_default'));
         }
-        // Función definida por el usuario
-        if (this.funciones[name]) {
-          const args = [];
-          while (!this.check(TK.RPAREN) && !this.check(TK.EOF)) {
-            args.push(this.parseExpr());
-            this.match(TK.COMMA);
-          }
-          this.expect(TK.RPAREN);
-          return new LlamadaFuncion(name, args, this.funciones);
+        // Otro método del mismo objeto, llamado sin `this.` (como en Java)
+        if (this.tipoActual && this.declarados().metodos.get(this.tipoActual)?.has(name)) {
+          return new LlamadaMetodo(new LecturaThis(), name, this.parseArgumentos());
         }
-        // Función desconocida: consumir args y devolver null
-        while (!this.check(TK.RPAREN) && !this.check(TK.EOF)) {
-          this.parseExpr();
-          this.match(TK.COMMA);
+        // Función definida por el usuario (puede estar declarada más abajo:
+        // LlamadaFuncion la busca en la tabla recién al ejecutarse)
+        if (this.funciones[name] || this.declarados().funciones.has(name)) {
+          return new LlamadaFuncion(name, this.parseArgumentos(), this.funciones);
         }
-        this.expect(TK.RPAREN);
-        return new Literal(null);
+        throw ErrorSimulador.parse(`La función "${name}" no existe`, tok.line);
       }
 
       return new Lectura(name);
@@ -1098,9 +1139,24 @@ class Parser {
 
 // ─── API pública ──────────────────────────────────────────────────────────────
 
+// El mismo texto se tokeniza muchas veces: una por hilo en cada parseo (para
+// darle a cada uno instrucciones propias), y el Explorador re-parsea en cada
+// ejecución. Tokenizar es lo más caro de parsear, y el parser solo lee los
+// tokens, así que se reusan.
+const tokensPorTexto = new Map();
+function tokenizar(texto) {
+  let tokens = tokensPorTexto.get(texto);
+  if (!tokens) {
+    if (tokensPorTexto.size >= 32) tokensPorTexto.clear();
+    tokens = new Lexer(texto).tokenize();
+    tokensPorTexto.set(texto, tokens);
+  }
+  return tokens;
+}
+
 export function parsear(textoRaw, mem, consola, limiteRepeticiones) {
   // Primera pasada: obtener globals, threads, funciones y clases
-  const tokens    = new Lexer(textoRaw).tokenize();
+  const tokens    = tokenizar(textoRaw);
   const funciones = {};
   const clases    = {};
   const monitores = {};
@@ -1122,7 +1178,7 @@ export function parsear(textoRaw, mem, consola, limiteRepeticiones) {
     // process Nombre(c1, c2) { ... } — 1 hilo, canales inyectados como locales
     if (threadDef.tipo === 'process') {
       const { nombre, params } = threadDef;
-      const tokensCopia    = new Lexer(textoRaw).tokenize();
+      const tokensCopia    = tokenizar(textoRaw);
       const funcionesCopia = {};
       const clasesCopia    = {};
       const monitoresCopia = {};
@@ -1143,25 +1199,29 @@ export function parsear(textoRaw, mem, consola, limiteRepeticiones) {
         nombre ?? null,
         clasesCopia,
         monitoresCopia,
+        0, // un process es un único thread: getIndex() = 0
       ));
       continue;
     }
 
     // Thread(N) o Thread(N, 'nombre') — N hilos
     const { rawNum, nombre } = threadDef;
-    const num = (typeof rawNum === 'number' || !isNaN(Number(rawNum)))
-      ? Number(rawNum)
-      : mem.verValor(rawNum);
+    const esNumero = typeof rawNum === 'number' || !isNaN(Number(rawNum));
+    if (!esNumero && !mem.hayVariable(rawNum)) {
+      throw ErrorSimulador.parse(`Thread(${rawNum}): "${rawNum}" no está declarada (tiene que ser un número o una global)`);
+    }
+    const num = esNumero ? Number(rawNum) : mem.verValor(rawNum);
 
     for (let i = 0; i < num; i++) {
       // Re-parsear por cada hilo para que cada uno tenga sus propias
       // instancias de instrucción y no compartan estado (resuelto, resultado, etc.)
       // Tanto funciones como clases se re-parsean: sus instrucciones son estado mutable.
-      const tokensCopia    = new Lexer(textoRaw).tokenize();
+      const tokensCopia    = tokenizar(textoRaw);
       const funcionesCopia  = {};
       const clasesCopia     = {};
       const monitoresCopia  = {};
-      const parserCopia     = new Parser(tokensCopia, mem, consola, limiteRepeticiones, funcionesCopia, clasesCopia, monitoresCopia);
+      // textoRaw hace falta para los Thread(...) anidados: se re-parsean desde el texto fuente
+      const parserCopia     = new Parser(tokensCopia, mem, consola, limiteRepeticiones, funcionesCopia, clasesCopia, monitoresCopia, textoRaw);
       const { threads: threadsCopia } = parserCopia.parseProgram();
       hilos.push(new Hilo(
         idThread++,
@@ -1180,22 +1240,3 @@ export function parsear(textoRaw, mem, consola, limiteRepeticiones) {
   return hilos;
 }
 
-// Mantenida para compatibilidad con DeclaracionVariableLocal
-export function manejarMemoria(string, mem) {
-  if (string.startsWith("Int")) {
-    const vari = string.substring(3).replace(";", "").split("=");
-    mem.agregarVariable(vari[0], parseInt(vari[1]));
-  }
-  if (string.startsWith("String")) {
-    const vari = string.substring(6).replace(";", "").split("=");
-    mem.agregarVariable(vari[0], vari[1]);
-  }
-  if (string.startsWith("Bool")) {
-    const vari = string.substring(4).replace(";", "").split("=");
-    mem.agregarVariable(vari[0], vari[1] === "true");
-  }
-  if (string.startsWith("List")) {
-    const vari = string.substring(4).replace(";", "").split("=");
-    mem.agregarVariable(vari[0], eval(vari[1]));
-  }
-}

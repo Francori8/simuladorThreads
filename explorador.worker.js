@@ -23,6 +23,10 @@ self.onmessage = ({ data }) => {
       valoresPorVariable: Object.fromEntries(
         Object.entries(resultado.valoresPorVariable).map(([nombre, mapa]) => [nombre, [...mapa.entries()]])
       ),
+      caminoPorValor: Object.fromEntries(
+        Object.entries(resultado.caminoPorValor).map(([nombre, mapa]) => [nombre, Object.fromEntries(mapa)])
+      ),
+      salidasConsola: [...resultado.salidasConsola].map(([salida, { cantidad, secuencia }]) => ({ salida, cantidad, secuencia })),
     });
   } catch (e) {
     self.postMessage({

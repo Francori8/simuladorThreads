@@ -14,6 +14,14 @@ export class ErrorSimulador extends Error {
     return new ErrorSimulador("runtime", mensaje, { threadId, instruccion });
   }
 
+  // Completa dónde pasó un error de ejecución (lo que no se haya indicado al crearlo)
+  ubicar(threadId, instruccion) {
+    if (this.tipo !== "runtime") return;
+    this.contexto.threadId    ??= threadId;
+    this.contexto.instruccion ??= instruccion?.toString();
+    this.contexto.linea       ??= instruccion?.linea;
+  }
+
   formatear() {
     const { linea, threadId, instruccion } = this.contexto;
     const partes = [];
@@ -22,6 +30,7 @@ export class ErrorSimulador extends Error {
       if (linea != null) partes.push(`en línea ${linea}`);
     } else {
       partes.push(`Error de ejecución`);
+      if (linea != null)    partes.push(`en línea ${linea},`);
       if (threadId != null) partes.push(`en TH:${threadId}`);
       if (instruccion)      partes.push(`→ ${instruccion}`);
     }
@@ -47,6 +56,18 @@ function sugerirCausa(mensaje) {
   }
   if (/Método desconocido/.test(mensaje)) {
     return `Revisá que el método esté definido dentro de la clase o monitor, y que el nombre esté bien escrito.`;
+  }
+  if (/Variable de condición .* no existe/.test(mensaje)) {
+    return `Declarala dentro del monitor con "condition nombre" antes de usar nombre.wait() o nombre.notify().`;
+  }
+  if (/La función .* no existe/.test(mensaje)) {
+    return `Revisá cómo está escrito el nombre. Las funciones se declaran con "function nombre(...)" (pueden estar más abajo en el programa).`;
+  }
+  if (/el programa se arma con/.test(mensaje)) {
+    return `¿Está bien escrita la palabra clave (Thread, global, function...)? Las instrucciones sueltas tienen que ir dentro de un Thread o un process.`;
+  }
+  if (/antes de que arranquen los threads/.test(mensaje)) {
+    return `Si el valor depende de lo que hagan los threads, declarala con un valor fijo y asignala adentro del Thread.`;
   }
   if (/wait\/notify usado fuera de un monitor/.test(mensaje)) {
     return `"wait" y "notify" solo se pueden usar dentro de métodos de un monitor.`;

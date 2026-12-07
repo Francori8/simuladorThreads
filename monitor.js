@@ -1,5 +1,7 @@
 import Memoria, { formatearAtributos } from "./memoria.js";
 import { Instancia } from "./clase.js";
+import { ErrorSimulador } from "./errores.js";
+import { nuevoIdRecurso } from "./dependencias.js";
 
 /**
  * Cola FIFO de threads bloqueados en una variable de condición.
@@ -9,17 +11,14 @@ import { Instancia } from "./clase.js";
  */
 export class VariableCondicion {
   constructor(nombre) {
+    this.idRecurso = nuevoIdRecurso();
     this.nombre = nombre;
     this.cola   = []; // FIFO de { hilo, instruccionWait }
   }
 
-  hayEsperando() {
-    return this.cola.length > 0;
-  }
-
   // El thread se encola y queda bloqueado
   encolar(hilo, instruccionWait) {
-    hilo.dependencias.registrar("obj", this);
+    hilo.dependencias.escribir(this);
     this.cola.push({ hilo, instruccionWait });
     hilo.bloquearEnCondicion(instruccionWait);
   }
@@ -28,18 +27,20 @@ export class VariableCondicion {
   // `hiloLlamador`: quien ejecuta notify() — es quien tocó esta variable de
   // condición en este paso; el hilo desencolado la toca recién en el suyo.
   notificarUno(instanciaMonitor, hiloLlamador) {
-    hiloLlamador.dependencias.registrar("obj", this);
+    hiloLlamador.dependencias.escribir(this);
     if (this.cola.length === 0) return;
     const { hilo, instruccionWait } = this.cola.shift();
-    instanciaMonitor.competirPorLock(hilo, instruccionWait);
+    instruccionWait.notificar();
+    instanciaMonitor.competirPorLock(hilo, hiloLlamador);
   }
 
   // Desencola todos y los pone a competir por el lock
   notificarTodos(instanciaMonitor, hiloLlamador) {
-    hiloLlamador.dependencias.registrar("obj", this);
+    hiloLlamador.dependencias.escribir(this);
     while (this.cola.length > 0) {
       const { hilo, instruccionWait } = this.cola.shift();
-      instanciaMonitor.competirPorLock(hilo, instruccionWait);
+      instruccionWait.notificar();
+      instanciaMonitor.competirPorLock(hilo, hiloLlamador);
     }
   }
 }
@@ -101,24 +102,32 @@ export class Monitor {
  * memoriaInstancia  → atributos propios
  * variablesCondicion→ { nombre: VariableCondicion }
  * lock              → null si libre, hilo actual si tomado
- * colaLock          → threads esperando para entrar (pelea aleatoria)
+ * colaLock          → threads esperando el lock; cuando se suelta compiten (ver soltar)
  */
 export class InstanciaMonitor {
   constructor(nombreMonitor, memoriaInstancia, variablesCondicion) {
+    this.idRecurso          = nuevoIdRecurso();
     this.nombreMonitor      = nombreMonitor;
     this.memoriaInstancia   = memoriaInstancia;
     this.variablesCondicion = variablesCondicion;
     this.lock               = null;  // hilo que tiene el lock, o null
     this.profundidad        = 0;     // contador de re-entrada
-    this.colaLock           = [];    // { hilo, instruccion } esperando el lock
+    this.colaLock           = [];    // hilos esperando el lock
   }
 
   // Intenta tomar el lock. Si está libre lo toma y devuelve true.
   // Si el mismo hilo ya lo tiene (re-entrada), incrementa profundidad y devuelve true.
-  // Si está ocupado por otro, encola el thread y devuelve false.
-  intentarTomarLock(hilo, instruccionEntrada) {
-    hilo.dependencias.registrar("obj", this);
+  // Si está ocupado por otro, el thread queda esperando y devuelve false: cuando
+  // el lock se suelte lo van a despertar y su instrucción vuelve a intentar.
+  //
+  // Para el Explorador (ver dependencias.js) el monitor tiene partes: "lock"
+  // (quién lo tiene), "profundidad" (solo la toca quien lo tiene) y un lugar
+  // de espera por thread. Dos threads que se anotan para esperar no chocan:
+  // al soltarse el lock se despierta a todos, el orden en que se anotaron no
+  // importa. Soltarlo sí toca el monitor entero.
+  intentarTomarLock(hilo) {
     if (this.lock === null) {
+      hilo.dependencias.escribir(this, "lock");
       this.lock = hilo;
       this.profundidad = 1;
       hilo.informar("MonitorEntra", `${this.nombreMonitor} — lock tomado`);
@@ -126,60 +135,74 @@ export class InstanciaMonitor {
     }
     if (this.lock === hilo) {
       // Re-entrada: el mismo hilo ya tiene el lock
+      hilo.dependencias.escribir(this, "profundidad");
       this.profundidad++;
       hilo.informar("MonitorEntra", `${this.nombreMonitor} — re-entrada (prof. ${this.profundidad})`);
       return true;
     }
-    // Lock ocupado por otro: bloquear el thread
-    this.colaLock.push({ hilo, instruccion: instruccionEntrada });
-    hilo.bloquearEnMonitor(instruccionEntrada);
+    // Lock ocupado por otro: esperar
+    hilo.dependencias.leer(this, "lock");
+    hilo.dependencias.escribir(this, `espera ${hilo.id}`);
+    this.colaLock.push(hilo);
+    hilo.bloquearEnMonitor();
     return false;
+  }
+
+  // Para el Explorador: si intentarTomarLock(hilo) ahora solo lo dejaría
+  // esperando, el acceso que haría al tomar el lock cuando pueda; si no, null.
+  accesoAlTomar(hilo) {
+    if (this.lock === null || this.lock === hilo) return null;
+    return { base: this.idRecurso, sub: "lock", escritura: true };
+  }
+
+  // Para el Explorador: los recursos que solo se tocan con el lock tomado. Los
+  // atributos y las variables de condición solo se usan desde los métodos del
+  // monitor (no hay sintaxis para leerlos desde afuera), y el monitor mismo,
+  // fuera de los intentos de entrar, solo lo toca quien tiene el lock.
+  recursosProtegidos() {
+    return [this.idRecurso, this.memoriaInstancia.idRecurso, ...Object.values(this.variablesCondicion).map(vc => vc.idRecurso)];
   }
 
   // Libera un nivel de re-entrada. Solo suelta el lock cuando profundidad llega a 0.
   liberarLock(hilo) {
-    hilo.dependencias.registrar("obj", this);
     if (this.lock !== hilo) return; // seguridad
     this.profundidad--;
     if (this.profundidad > 0) {
       // Todavía hay niveles de re-entrada activos — no soltar el lock
+      hilo.dependencias.escribir(this, "profundidad");
       hilo.informar("MonitorSale", `${this.nombreMonitor} — salida re-entrada (prof. ${this.profundidad})`);
       return;
     }
     hilo.informar("MonitorSale", `${this.nombreMonitor} — lock liberado`);
-    this.lock = null;
-    if (this.colaLock.length > 0) {
-      this.colaLock.sort(() => Math.random() - 0.5);
-      const { hilo: siguiente, instruccion } = this.colaLock.shift();
-      this.lock = siguiente;
-      this.profundidad = 1;
-      siguiente.despertarEnMonitor(instruccion);
-      siguiente.informar("MonitorEntra", `${this.nombreMonitor} — lock tomado`);
-    }
+    hilo.dependencias.escribir(this);
+    this.soltar();
   }
 
-  // Un thread que estaba en wait() vuelve a competir por el lock.
-  competirPorLock(hilo, instruccionWait) {
-    if (this.lock === null) {
-      // Lock libre: tomar directamente
-      this.lock = hilo;
-      this.profundidad = 1;
-      hilo.despertarEnMonitor(instruccionWait);
-      hilo.informar("MonitorEntra", `${this.nombreMonitor} — lock retomado tras notify`);
-    } else {
-      // Lock ocupado: encolar junto a los otros que esperan
-      this.colaLock.push({ hilo, instruccion: instruccionWait });
-    }
+  // Suelta el lock del todo. Los que lo esperaban no lo reciben: se despiertan
+  // y compiten, entra el primero que corra y los demás vuelven a esperar. Así
+  // quién gana lo decide el scheduler: al azar en Ejecutar, y en Verificar se
+  // exploran todos los ganadores posibles.
+  soltar() {
+    this.lock = null;
+    this.profundidad = 0;
+    const esperando = this.colaLock;
+    this.colaLock = [];
+    for (const hilo of esperando) hilo.despertarParaCompetir(`el lock de ${this.nombreMonitor}`);
+  }
+
+  // Un thread notificado en wait() vuelve a competir por el lock: espera a que
+  // se suelte (o, si ya está libre, se despierta para tomarlo). `quienNotifica`
+  // lo anota en su lugar de espera.
+  competirPorLock(hilo, quienNotifica) {
+    quienNotifica.dependencias.escribir(this, `espera ${hilo.id}`);
+    if (this.lock === null) hilo.despertarParaCompetir(`el lock de ${this.nombreMonitor}`);
+    else this.colaLock.push(hilo);
   }
 
   getCondicion(nombre) {
     const vc = this.variablesCondicion[nombre];
-    if (!vc) throw new Error(`Variable de condición "${nombre}" no existe en ${this.nombreMonitor}`);
+    if (!vc) throw ErrorSimulador.runtime(`Variable de condición "${nombre}" no existe en ${this.nombreMonitor}`);
     return vc;
-  }
-
-  getCondicionDefault() {
-    return this.variablesCondicion["_default"];
   }
 
   toString(profundidad = 0) {

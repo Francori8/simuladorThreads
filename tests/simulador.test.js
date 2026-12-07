@@ -87,6 +87,32 @@ test("usar una variable no declarada lanza un ErrorSimulador de tipo runtime", (
   );
 });
 
+test("un error de ejecución dice en qué línea pasó (también dentro de una función)", () => {
+  const enLinea = (linea) => (err) => {
+    assert.ok(err instanceof ErrorSimulador);
+    assert.equal(err.tipo, "runtime");
+    assert.equal(err.contexto.linea, linea);
+    assert.match(err.formatear(), new RegExp(`en línea ${linea},`));
+    return true;
+  };
+  assert.throws(() => correr(`
+    global Int n = 0
+    Thread(1){
+      n = n + 1
+      x = x + 1
+    }
+  `), enLinea(5));
+  assert.throws(() => correr(`
+    global List l = [1, 2]
+    function tercero() {
+      return l[2]
+    }
+    Thread(1){
+      print(tercero())
+    }
+  `), enLinea(4));
+});
+
 test("código con sintaxis inválida lanza un ErrorSimulador de tipo parse", () => {
   assert.throws(
     () => correr(`global Int n = `),
@@ -266,6 +292,21 @@ test("listas: acceso e indexado dentro de rango funciona", () => {
   assert.deepEqual(consola, [1, 3]);
 });
 
+test("listas: leer un elemento de una lista global no la copia como local (después se ve el valor actual)", () => {
+  // Antes, l[0] dejaba una copia local de l: print(l) mostraba esa copia vieja
+  // y no las escrituras posteriores, propias ni de otros threads.
+  const { consola } = correr(`
+    global List l = [0, 0]
+    Thread(1){
+      local Int a = l[0]
+      l[1] = 5
+      print(l)
+      print(l.length)
+    }
+  `);
+  assert.deepEqual(consola.map(String), ["0,5", "2"]);
+});
+
 test("listas: acceso fuera de rango lanza un ErrorSimulador de tipo runtime", () => {
   assert.throws(
     () => correr(`
@@ -331,6 +372,508 @@ test("respeta el límite de repeticiones para evitar que un while sin salida cue
     }
   `, { limiteRepeticiones: 5 });
   assert.equal(sim.mem.verValor("n"), 5);
+});
+
+test("un ciclo cortado por el límite deja la finalización en 'limite' (no la pisa al terminar)", () => {
+  const { sim } = correr(`
+    global Int n = 0
+    Thread(1){
+      while(true){
+        n = n + 1
+      }
+    }
+  `, { limiteRepeticiones: 5 });
+  assert.equal(sim.finalizacion(), "limite");
+});
+
+test("repeat y for-each que terminan justo en el límite no se reportan como cortados", () => {
+  const { sim: simRepeat } = correr(`
+    global Int n = 0
+    Thread(1){
+      repeat(5){
+        n = n + 1
+      }
+    }
+  `, { limiteRepeticiones: 5 });
+  assert.equal(simRepeat.mem.verValor("n"), 5);
+  assert.equal(simRepeat.finalizacion(), "exitosa");
+
+  const { sim: simForEach } = correr(`
+    global Int n = 0
+    global List l = [1, 1, 1, 1, 1]
+    Thread(1){
+      for(x : l){
+        n = n + x
+      }
+    }
+  `, { limiteRepeticiones: 5 });
+  assert.equal(simForEach.mem.verValor("n"), 5);
+  assert.equal(simForEach.finalizacion(), "exitosa");
+});
+
+test("un programa largo no desborda la pila del scheduler", () => {
+  const { sim } = correr(`
+    global Int n = 0
+    Thread(1){
+      repeat(20000){
+        n = n + 1
+      }
+    }
+  `, { limiteRepeticiones: -1 });
+  assert.equal(sim.mem.verValor("n"), 20000);
+});
+
+test("Thread anidado dentro de Thread(N) lanza hijos que ejecutan su bloque", () => {
+  const { sim } = correr(`
+    global Int n = 0
+    Thread(1){
+      Thread(2){
+        n = n + 1
+      }
+      sleep(50)
+    }
+  `);
+  assert.equal(sim.mem.verValor("n"), 2);
+});
+
+test("if/else con condición verdadera no se saltea las instrucciones que siguen al else", () => {
+  const { consola } = correr(`
+    Thread(1){
+      if (true) {
+        print('si')
+      } else {
+        print('no')
+      }
+      print('a')
+      print('b')
+      print('c')
+    }
+  `);
+  assert.deepEqual(consola, ["si", "a", "b", "c"]);
+});
+
+test("if/else anidado dentro de otro if/else toma las ramas correctas", () => {
+  const { consola } = correr(`
+    Thread(1){
+      if (true) {
+        if (false) {
+          print('x')
+        } else {
+          print('y')
+        }
+        print('z')
+      } else {
+        print('w')
+      }
+      print('fin')
+    }
+  `);
+  assert.deepEqual(consola, ["y", "z", "fin"]);
+});
+
+test("if/else dentro de un ciclo elige la rama según la condición en cada vuelta", () => {
+  const { sim, consola } = correr(`
+    global Int n = 0
+    Thread(1){
+      repeat(3) {
+        if (n == 1) {
+          print('uno')
+        } else {
+          print('otro')
+        }
+        n = n + 1
+      }
+    }
+  `);
+  assert.deepEqual(consola, ["otro", "uno", "otro"]);
+  assert.equal(sim.mem.verValor("n"), 3);
+});
+
+test("un while anidado evalúa su condición antes de cada vuelta (no es un do-while)", () => {
+  const { sim } = correr(`
+    global Int n = 0
+    global Int m = 0
+    Thread(1){
+      repeat(2) {
+        while (false) {
+          n = n + 1
+        }
+      }
+      repeat(3) {
+        while (m < 2) {
+          m = m + 1
+        }
+      }
+    }
+  `);
+  assert.equal(sim.mem.verValor("n"), 0);
+  assert.equal(sim.mem.verValor("m"), 2);
+});
+
+test("el límite de vueltas de un ciclo anidado se cuenta en cada entrada, no acumulado", () => {
+  const { sim } = correr(`
+    global Int n = 0
+    Thread(1){
+      repeat(3) {
+        local Int k = 0
+        while (k < 4) {
+          k = k + 1
+          n = n + 1
+        }
+      }
+    }
+  `, { limiteRepeticiones: 5 });
+  assert.equal(sim.mem.verValor("n"), 12);
+  assert.equal(sim.finalizacion(), "exitosa");
+});
+
+test("repeat y for anidados dentro de otros ciclos", () => {
+  const { sim } = correr(`
+    global Int a = 0
+    global Int b = 0
+    global Int m = 0
+    Thread(1){
+      while (m < 2) {
+        repeat(3) {
+          a = a + 1
+        }
+        m = m + 1
+      }
+      repeat(2) {
+        for (local Int i = 0; i < 3; i = i + 1) {
+          b = b + 1
+        }
+      }
+    }
+  `);
+  assert.equal(sim.mem.verValor("a"), 6);
+  assert.equal(sim.mem.verValor("b"), 6);
+});
+
+test("una función con if y repeat se comporta igual en cada llamada", () => {
+  const { consola } = correr(`
+    function f(Int x) {
+      if (x % 2 == 0) {
+        print('par')
+      } else {
+        print('impar')
+      }
+      repeat(x) {
+        print(x)
+      }
+    }
+    Thread(1){
+      f(1)
+      f(2)
+      f(3)
+    }
+  `);
+  assert.deepEqual(consola, ["impar", 1, "par", 2, 2, "impar", 3, 3, 3]);
+});
+
+test("la traza son datos planos (strings), no HTML armado por el motor", () => {
+  // El HTML lo arma la UI con textContent (traza.js); si el motor devolviera
+  // HTML, un print con etiquetas llegaría a innerHTML (XSS vía link compartido).
+  const { sim } = correr(`
+    Thread(1, '<b>T</b>'){
+      print("<img src=x onerror=alert(1)>")
+    }
+  `);
+  const traza = sim.traza();
+  assert.ok(traza.length > 0);
+  for (const paso of traza) {
+    for (const campo of ["threadLabel", "instruccion", "operacion", "desarrollo"]) {
+      assert.equal(typeof paso[campo], "string", `${campo} debería ser string`);
+    }
+  }
+  const impresion = traza.find(p => p.operacion === "Imprimir");
+  assert.equal(impresion.desarrollo, "<img src=x onerror=alert(1)>");
+  assert.equal(impresion.threadLabel, "TH 0 : <b>T</b>");
+});
+
+test("monitor: this.metodo() llama a otro método del mismo monitor (re-entrada)", () => {
+  const { sim } = correr(`
+    monitor M {
+      local Int n = 0
+      function interno() {
+        n = n + 1
+      }
+      function externo() {
+        this.interno()
+        n = n + 10
+      }
+    }
+    global M m = new M()
+    Thread(2){
+      m.externo()
+    }
+  `, { probabilidad: 0.5 });
+  assert.equal(sim.mem.verValor("m").toString(), "M(n: 22)");
+});
+
+test("threads anidados en varios niveles ejecutan su bloque (aunque estén en una sola línea)", () => {
+  const { consola } = correr(`
+    Thread(1){
+      Thread(1){
+        Thread(1){
+          print('nieto')
+        }
+        sleep(5)
+      }
+      sleep(10)
+    }
+    Thread(1){ Thread(1){ Thread(1){ print('en una línea') } sleep(3) } sleep(6) }
+  `);
+  assert.deepEqual(consola.sort(), ["en una línea", "nieto"]);
+});
+
+test("getIndex() es la posición del thread entre los N de su Thread(N), también en hijos y procesos", () => {
+  const { consola } = correr(`
+    process P() {
+      print(getIndex())
+      Thread(2){
+        print(getIndex())
+      }
+      sleep(30)
+    }
+  `);
+  assert.deepEqual(consola, [0, 0, 1]);
+});
+
+test("scheduler: con probabilidad 0 cada thread corre hasta terminar; con 1 se intercalan todos", () => {
+  const codigo = `
+    Thread(3){
+      repeat(5){
+        print(getId())
+      }
+    }
+  `;
+  assert.equal(correr(codigo, { probabilidad: 0 }).consola.join(""), "000001111122222");
+  // Con 1 cambia de thread en cada paso: ninguno espera a que los demás terminen
+  // (antes, con el máximo, el thread del medio no corría hasta el final)
+  for (let i = 0; i < 20; i++) {
+    const salida = correr(codigo, { probabilidad: 1 }).consola.join("");
+    for (const id of ["0", "1", "2"]) {
+      assert.ok(salida.indexOf(id) < 6, `el thread ${id} tendría que imprimir entre los primeros (${salida})`);
+    }
+  }
+});
+
+test("scheduler: con la probabilidad por defecto (1/6) la race condition aparece a veces, no siempre ni nunca", () => {
+  const resultados = new Set();
+  for (let i = 0; i < 200; i++) {
+    const { sim } = correr(`
+      global Int n = 0
+      Thread(2){
+        n = n + 1
+      }
+    `, { probabilidad: 1 / 6 });
+    resultados.add(sim.mem.verValor("n"));
+  }
+  assert.deepEqual([...resultados].sort(), [1, 2]);
+});
+
+// El parser ya no ignora en silencio lo que no entiende: cada uno de estos
+// casos antes daba null, se salteaba o se truncaba sin avisar.
+const esErrorDeSintaxis = (patron) => (err) => {
+  assert.ok(err instanceof ErrorSimulador);
+  assert.equal(err.tipo, "parse");
+  assert.match(err.message, patron);
+  return true;
+};
+
+test("parser: una función se puede llamar antes de declararla, y una inexistente es un error", () => {
+  const { sim } = correr(`
+    global Int n = 0
+    Thread(1){
+      n = doble(21)
+    }
+    function doble(Int x) {
+      return x * 2
+    }
+  `);
+  assert.equal(sim.mem.verValor("n"), 42);
+  assert.throws(() => correr(`
+    global Int n = 0
+    Thread(1){
+      n = dobel(21)
+    }
+  `), esErrorDeSintaxis(/La función "dobel" no existe/));
+});
+
+test("parser: dentro de un método se puede llamar a otro del mismo objeto sin this.", () => {
+  const { sim } = correr(`
+    class C {
+      local Int v = 0
+      function a() {
+        b()
+      }
+      function b() {
+        v = v + 1
+      }
+    }
+    global C c = new C()
+    Thread(1){
+      c.a()
+    }
+  `);
+  assert.equal(sim.mem.verValor("c").toString(), "C(v: 1)");
+});
+
+test("parser: lo que no es una declaración en el nivel principal es un error (ej. una palabra clave mal escrita)", () => {
+  assert.throws(() => correr(`
+    global Int n = 1
+    Thred(1){
+      n = 99
+    }
+  `), esErrorDeSintaxis(/No se esperaba "Thred"/));
+});
+
+test("parser: el valor inicial de una global puede ser una expresión con globales anteriores", () => {
+  const { sim } = correr(`
+    global Int a = 2
+    global Int n = a * 3 + 1
+    global List l = [a, a + 1]
+    Thread(1){
+      print(n)
+    }
+  `);
+  assert.equal(sim.mem.verValor("n"), 7);
+  assert.deepEqual(sim.mem.verValor("l"), [2, 3]);
+  assert.throws(() => correr(`
+    global Int n = x + 1
+    Thread(1){
+      print(n)
+    }
+  `), esErrorDeSintaxis(/antes de que arranquen los threads/));
+});
+
+test("parser: el constructor de un monitor global se ejecuta al declararlo", () => {
+  const { consola } = correr(`
+    monitor M {
+      local Int capacidad = 0
+      constructor(Int c) {
+        capacidad = c * 2
+      }
+      function ver() {
+        return capacidad
+      }
+    }
+    global M m = new M(5)
+    Thread(1){
+      print(m.ver())
+    }
+  `);
+  assert.deepEqual(consola, [10]);
+});
+
+test("lexer: los identificadores pueden tener tildes y ñ, y un carácter desconocido es un error", () => {
+  const { sim } = correr(`
+    global Int año = 2026
+    Thread(1){
+      año = año + 1
+    }
+  `);
+  assert.equal(sim.mem.verValor("año"), 2027);
+  assert.throws(() => correr(`
+    global Int n = 0
+    Thread(1){
+      n = n @ 1
+    }
+  `), esErrorDeSintaxis(/Carácter desconocido/));
+});
+
+// Monitor con dos variables de condición explícitas, usado por los tests de abajo.
+const MONITOR_DOS_CONDICIONES = (notificacion) => `
+  monitor M {
+    condition a
+    condition b
+    function esperarA() {
+      a.wait()
+      print('despertó')
+    }
+    function notificar() {
+      ${notificacion}
+    }
+  }
+  global M m = new M()
+  Thread(1, 'Espera'){
+    m.esperarA()
+  }
+  Thread(1, 'Notifica'){
+    m.notificar()
+  }
+`;
+
+test("monitor: notify sobre una condición despierta a quien espera en esa condición", () => {
+  const { consola } = correr(MONITOR_DOS_CONDICIONES("a.notify()"));
+  assert.deepEqual(consola, ["despertó"]);
+});
+
+test("monitor: notify sobre otra condición no despierta a quien espera en la primera", () => {
+  assert.throws(
+    () => correr(MONITOR_DOS_CONDICIONES("b.notify()")),
+    (err) => {
+      assert.ok(err instanceof ErrorSimulador);
+      assert.match(err.message, /^Deadlock/);
+      return true;
+    }
+  );
+});
+
+test("monitor: productor-consumidor 2x2 con condiciones explícitas nunca queda en deadlock", () => {
+  // Con las condiciones mezcladas en una sola cola, notify() podía despertar a
+  // un productor en vez de un consumidor y terminar en deadlock (~14% de las corridas).
+  const codigo = `
+    monitor Buffer {
+      condition hayDato
+      condition hayEspacio
+      local Int dato = 0
+      local Bool lleno = false
+      function depositar(Int v) {
+        while (lleno == true) {
+          hayEspacio.wait()
+        }
+        dato = v
+        lleno = true
+        hayDato.notify()
+      }
+      function retirar() {
+        while (lleno == false) {
+          hayDato.wait()
+        }
+        local Int tmp = dato
+        lleno = false
+        hayEspacio.notify()
+        return tmp
+      }
+    }
+    global Buffer b = new Buffer()
+    Thread(2, 'Productor'){
+      b.depositar(getId() * 10 + 1)
+      b.depositar(getId() * 10 + 2)
+    }
+    Thread(2, 'Consumidor'){
+      print(b.retirar())
+      print(b.retirar())
+    }
+  `;
+  for (let i = 0; i < 100; i++) {
+    const { consola } = correr(codigo, { limiteRepeticiones: 20, probabilidad: 0.5 });
+    assert.deepEqual(consola.sort((a, b) => a - b), [1, 2, 11, 12]);
+  }
+});
+
+test("monitor: usar una variable de condición no declarada lanza un ErrorSimulador de tipo runtime", () => {
+  assert.throws(
+    () => correr(MONITOR_DOS_CONDICIONES("c.notify()")),
+    (err) => {
+      assert.ok(err instanceof ErrorSimulador);
+      assert.equal(err.tipo, "runtime");
+      assert.match(err.message, /no existe/);
+      return true;
+    }
+  );
 });
 
 test("paréntesis sin cerrar en un if produce un error de parse", () => {

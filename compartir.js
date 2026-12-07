@@ -55,10 +55,10 @@ export async function leerCodigoDesdeUrl() {
   const valor = params.get(PARAM);
   if (!valor) return null;
 
-  const prefijo = valor[0];
-  const bytes = base64UrlDecode(valor.slice(1));
-
+  // Un link cortado o editado a mano puede no ser base64 válido: se ignora
   try {
+    const prefijo = valor[0];
+    const bytes = base64UrlDecode(valor.slice(1));
     if (prefijo === "z") return await descomprimir(bytes);
     return new TextDecoder().decode(bytes);
   } catch {

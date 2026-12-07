@@ -1,10 +1,10 @@
-import { Ciclo, CicloRepeat, CicloForEach, While, EntradaMonitor } from "./instrucciones.js";
+import { EntradaMonitor } from "./instrucciones.js";
 import Memoria from "./memoria.js";
 import { Semaphore } from "./semaforo.js";
 import { ErrorSimulador } from "./errores.js";
 import { Instancia } from "./clase.js";
 import { InstanciaMonitor } from "./monitor.js";
-import RegistroDependencias from "./dependencias.js";
+import RegistroDependencias, { nuevoIdRecurso } from "./dependencias.js";
 
 function esSemaforo(valor) {
   return valor instanceof Semaphore || Array.isArray(valor) && valor[0] instanceof Semaphore;
@@ -23,7 +23,6 @@ export default class Hilo {
     this.bloqueado = false;
     this._pasosSleep = 0;
     this.estadoGlobal = null;
-    this._contexto = [];
     this._callStack = []; // frames de funciones: { bloque, proximaInstruccion, memoriaLocal, llamada }
     this.funciones = funciones; // tabla nombre -> { params, instrucciones }
     this.clases    = clases;   // tabla nombre -> Clase (instancias frescas por hilo)
@@ -32,13 +31,15 @@ export default class Hilo {
     // checking") para decidir qué elecciones de scheduler son independientes.
     // No participa de la ejecución del pseudocódigo.
     this.dependencias = new RegistroDependencias();
+    this.idRecurso = nuevoIdRecurso(); // su "vida" es un recurso: el padre la corta al terminar
+    this.pasosEjecutados = 0; // el Explorador lo usa para saber qué thread corrió en cada turno
   }
 
   // Crea un hilo hijo que hereda el contexto del proceso padre:
   // - memoriaLocal del padre como memoriaCompartida del hijo (herencia de contexto)
   // - memoriaCompartida global sigue siendo la misma
   // - funciones, clases y monitores se comparten por referencia
-  _crearHijoConContexto(id, nombre, instrucciones) {
+  _crearHijoConContexto(id, nombre, instrucciones, indice = null) {
     const hijo = new Hilo(
       id,
       new Memoria(), // memoria local fresca para el hijo
@@ -48,6 +49,7 @@ export default class Hilo {
       nombre ?? null,
       this.clases,
       this.monitores,
+      indice,
     );
     // El hijo recibe un snapshot de la memoria local del padre en el momento de ser lanzado.
     // Así cada hijo tiene sus propios valores aunque el padre sobreescriba variables después.
@@ -100,35 +102,25 @@ export default class Hilo {
     }
   }
 
-  ejecutarSiguienteInstruccion() {
+  // Da un micro-paso de este hilo. Quién sigue lo decide el bucle de
+  // EstadoGlobal.resolverGen(), no este método.
+  ejecutarPaso() {
+    this.pasosEjecutados++;
+    // Un hilo hijo depende de seguir vivo: su padre lo termina al terminar (terminarHilosHijos)
+    if (this.padre) this.dependencias.leer(this);
     if (!this.proximaInstruccion.estaResuelto()) {
-      this.proximaInstruccion.resolver(this);
+      try {
+        this.proximaInstruccion.resolver(this);
+      } catch (e) {
+        // Todo error de ejecución sale de acá: se completa en qué thread,
+        // instrucción y línea pasó
+        if (e?.esSimulador) e.ubicar(this.id, this.proximaInstruccion);
+        throw e;
+      }
     }
     if (this.proximaInstruccion.estaResuelto()) {
       if (this.bloque.length === 0) {
         // Bloque vacío: si hay un frame pendiente es una función sin return explícito
-        if (this._callStack.length > 0) {
-          this.retornarFuncion(null);
-        } else {
-          this.preparado = false;
-          this.estadoGlobal.terminarHilosHijos(this);
-        }
-      } else {
-        this.proximaInstruccion = this.bloque.shift();
-      }
-    }
-    this.estadoGlobal.decidirQuienSigue();
-  }
-
-  // --- Versión generador para modo paso a paso ---
-
-  *ejecutarSiguienteInstruccionGen() {
-    this.dependencias.reiniciarPaso();
-    if (!this.proximaInstruccion.estaResuelto()) {
-      this.proximaInstruccion.resolver(this);
-    }
-    if (this.proximaInstruccion.estaResuelto()) {
-      if (this.bloque.length === 0) {
         if (this._callStack.length > 0) {
           this.retornarFuncion(null);
         } else {
@@ -140,7 +132,6 @@ export default class Hilo {
         this.proximaInstruccion = this.bloque.shift();
       }
     }
-    yield* this.estadoGlobal.decidirQuienSigueGen();
   }
 
   // --- Interfaz para las instrucciones ---
@@ -153,10 +144,13 @@ export default class Hilo {
     return null;
   }
 
-  // Devuelve la Instancia activa (para resolver `this`), o null si no hay.
+  // Devuelve el objeto del método en curso (para resolver `this`): una
+  // Instancia o un monitor, o null si no hay.
   getInstanciaActiva() {
     for (let i = this._callStack.length - 1; i >= 0; i--) {
-      if (this._callStack[i].instanciaActiva) return this._callStack[i].instanciaActiva;
+      const frame = this._callStack[i];
+      if (frame.instanciaActiva) return frame.instanciaActiva;
+      if (frame.instanciaMonitor) return frame.instanciaMonitor;
     }
     return null;
   }
@@ -169,11 +163,15 @@ export default class Hilo {
     return null;
   }
 
+  // Monitores cuyo lock tiene este hilo (los de los métodos en curso). Lo usa el Explorador.
+  monitoresTomados() {
+    return this._callStack.map(f => f.instanciaMonitor).filter(m => m && m.lock === this);
+  }
+
   // Bloquea el thread esperando el lock del monitor
-  bloquearEnMonitor(instruccionEntrada) {
+  bloquearEnMonitor() {
     this.preparado = false;
     this.bloqueado = true;
-    this._pendiente = instruccionEntrada;
     this.informar("MonitorEspera", `esperando lock`);
   }
 
@@ -202,12 +200,15 @@ export default class Hilo {
     this.informar("CondEspera", `bloqueado en condición`);
   }
 
-  // Despierta el thread (desde monitor o condición)
-  despertarEnMonitor(instruccion) {
+  // Despierta a un thread que esperaba un recurso (el lock de un monitor, un
+  // permiso de un semáforo débil) sin dárselo: su instrucción pendiente vuelve
+  // a intentar tomarlo cuando el scheduler lo elija. `recurso`: para la traza.
+  despertarParaCompetir(recurso) {
     this.preparado = true;
     this.bloqueado = false;
-    instruccion.resolverComoDesbloqueado();
     this._pendiente = null;
+    this._acquirePendiente = null;
+    this.informar("Despertado", `compite por ${recurso}`);
   }
 
   leer(nombre) {
@@ -224,6 +225,8 @@ export default class Hilo {
         if (!esSemaforo(valor)) {
           this.informar("Lectura", `instancia.${nombre} : ${valor}`);
         }
+        // La instancia puede estar compartida (global, o pasada por un canal)
+        this.dependencias.leer(instMem, nombre);
         return valor;
       } else if (this._memoriaContextoPadre && this._memoriaContextoPadre.hayVariable(nombre)) {
         valor = this._memoriaContextoPadre.verValor(nombre);
@@ -241,11 +244,8 @@ export default class Hilo {
     }
     if (!esSemaforo(valor)) {
       this.informar("Lectura", `${scope}.${nombre} : ${valor}`);
-      // Un semáforo (o array de semáforos) se trackea por identidad de objeto
-      // en Semaphore.acquire()/release(), no acá — leer la referencia en sí no
-      // es una operación observable entre threads, solo lo es acquire/release.
-      if (scope === "global") this.dependencias.registrar("var", nombre);
     }
+    if (scope === "global") this.dependencias.leer(nombre);
     return valor;
   }
 
@@ -258,6 +258,7 @@ export default class Hilo {
       const instMem = this._memoriaInstanciaActiva();
       if (instMem && instMem.hayVariable(nombre)) {
         this.informar("Escritura", `instancia.${nombre} : ${valor}`);
+        this.dependencias.escribir(instMem, nombre);
         instMem.agregarVariable(nombre, valor);
       } else if (this._memoriaContextoPadre && this._memoriaContextoPadre.hayVariable(nombre)) {
         this._memoriaContextoPadre.agregarVariable(nombre, valor);
@@ -270,7 +271,7 @@ export default class Hilo {
           ? valor.toString()
           : valor;
         this.informar("Escritura", `global.${nombre} : ${valor}`, { scope: "global", nombre, valor: valorHistorial });
-        this.dependencias.registrar("var", nombre);
+        this.dependencias.escribir(nombre);
         this.memoriaCompartida.agregarVariable(nombre, valor);
       } else {
         this.memoriaLocal.agregarVariable(nombre, valor);
@@ -278,23 +279,10 @@ export default class Hilo {
     }
   }
 
-  pushContexto(instruccion) { this._contexto.push(instruccion); }
-  popContexto() { this._contexto.pop(); }
-
   informar(tipo, detalle, meta = null) {
-    const ctx = this._contexto.length > 0 ? this._contexto.at(-1) : this.proximaInstruccion;
     this.estadoGlobal.informar(
-      new Estado(this.id, this.nombre, tipo, detalle, ctx?.toString() || "", meta)
+      new Estado(this.id, this.nombre, tipo, detalle, this.proximaInstruccion?.toString() || "", meta)
     );
-  }
-
-  evaluar(string) {
-    if (this.memoriaLocal.hayVariable(string)) return this.memoriaLocal.verValor(string);
-    return eval(string);
-  }
-
-  declararLocal(string, fmemoria) {
-    fmemoria(string, this.memoriaLocal);
   }
 
   // --- Control de flujo ---
@@ -307,83 +295,15 @@ export default class Hilo {
     }
   }
 
-  resolverWhile(condicion, valor, maximo) {
-    if (valor) {
-      const cuerpo = this.prepararCuerpo(this.instruccionesHastaElFinalDeBloque(), maximo);
-      this.bloque.unshift(new Ciclo(condicion, cuerpo, maximo));
-    } else {
-      this.borrarHastaFinDeBloqueDesde(0);
-    }
-  }
-
-  resolverRepeat(n, maximo) {
-    if (n > 0) {
-      const cuerpo = this.prepararCuerpo(this.instruccionesHastaElFinalDeBloque(), maximo);
-      const ciclo = new CicloRepeat(cuerpo, maximo);
-      ciclo.iniciar(n);
-      this.bloque.unshift(ciclo);
-    } else {
-      this.borrarHastaFinDeBloqueDesde(0);
-    }
-  }
-
-  resolverFor(condicion, incremento, valor, maximo) {
-    if (valor) {
-      const cuerpo = this.instruccionesHastaElFinalDeBloque();
-      cuerpo.splice(cuerpo.length - 1, 0, incremento);
-      const cuerpoPreparado = this.prepararCuerpo(cuerpo, maximo);
-      this.bloque.unshift(new Ciclo(condicion, cuerpoPreparado, maximo));
-    } else {
-      this.borrarHastaFinDeBloqueDesde(0);
-    }
-  }
-
-  resolverForEach(nombreVar, lista, maximo) {
-    if (lista.length > 0) {
-      const cuerpo = this.prepararCuerpo(this.instruccionesHastaElFinalDeBloque(), maximo);
-      const ciclo = new CicloForEach(nombreVar, lista, cuerpo, maximo);
-      this.bloque.unshift(ciclo);
-    } else {
-      this.borrarHastaFinDeBloqueDesde(0);
-    }
-  }
-
-  // Convierte While anidados en Ciclo antes de armar el ListaCircular,
-  // ya que dentro de un Ciclo no se puede usar hilo.bloque para buscar el cuerpo.
-  prepararCuerpo(bloque, maximo) {
-    const resultado = [];
-    let i = 0;
-    while (i < bloque.length) {
-      const instr = bloque[i];
-      if (instr instanceof While) {
-        let depth = 1, j = i + 1;
-        while (depth > 0 && j < bloque.length) {
-          if (bloque[j].esInstruccionConBloque()) depth++;
-          if (bloque[j].esElse() || bloque[j].esFinDeBloque()) depth--;
-          j++;
-        }
-        const cuerpoInterno = this.prepararCuerpo(bloque.slice(i + 1, j), maximo);
-        resultado.push(new Ciclo(instr.condicion, cuerpoInterno, maximo));
-        i = j;
-      } else {
-        resultado.push(instr);
-        i++;
-      }
-    }
-    return resultado;
-  }
-
   getId() { return this.id; }
 
   getIndex() { return this.indice; }
 
   leerIndexado(nombre, indice) {
     let arr;
-    if (this.memoriaCompartida.hayVariable(nombre)) {
+    const esGlobal = this.memoriaCompartida.hayVariable(nombre);
+    if (esGlobal) {
       arr = this.memoriaCompartida.verValor(nombre);
-      if (!esSemaforo(arr)) {
-        this.memoriaLocal.agregarVariable(nombre, [...arr]);
-      }
     } else if (this.memoriaLocal.hayVariable(nombre)) {
       arr = this.memoriaLocal.verValor(nombre);
     } else {
@@ -410,11 +330,9 @@ export default class Hilo {
     const valor = arr[indice];
     if (!esSemaforo(valor)) {
       this.informar("Lectura[]", `${nombre}[${indice}] : ${valor}`);
-      // Solo si el array vive en memoria global: local es propio del thread,
-      // no observable por otros. Los semáforos se trackean aparte por
-      // identidad de objeto en Semaphore.acquire()/release().
-      if (this.memoriaCompartida.hayVariable(nombre)) this.dependencias.registrar("var", `${nombre}[${indice}]`);
     }
+    // Solo si la lista es global: una local es propia del thread
+    if (esGlobal) this.dependencias.leer(nombre, indice);
     return valor;
   }
 
@@ -423,7 +341,7 @@ export default class Hilo {
       const arr = [...this.memoriaCompartida.verValor(nombre)];
       arr[indice] = valor;
       this.informar("Escritura[]", `global.${nombre}[${indice}] : ${valor}`);
-      this.dependencias.registrar("var", `${nombre}[${indice}]`);
+      this.dependencias.escribir(nombre, indice);
       this.memoriaCompartida.agregarVariable(nombre, arr);
     } else {
       const arr = [...this.memoriaLocal.verValor(nombre)];
@@ -435,14 +353,6 @@ export default class Hilo {
   escribirLocal(nombre, valor) {
     this.informar("Iteracion", `local.${nombre} : ${valor}`);
     this.memoriaLocal.agregarVariable(nombre, valor);
-  }
-
-  resolverSeguirCiclo(valor, ciclo) {
-    if (valor) {
-      ciclo.reiniciar();
-    } else {
-      ciclo.terminado();
-    }
   }
 
   resolverMaximoCiclos() {
@@ -466,7 +376,7 @@ export default class Hilo {
 
     // Reiniciar instrucciones antes de ejecutar — el mismo hilo puede llamar
     // la función varias veces y las instrucciones quedan resuelto=true de la vez anterior
-    instruccionesTemplate.forEach(i => i.reiniciarParaLlamada ? i.reiniciarParaLlamada() : i.reiniciar());
+    instruccionesTemplate.forEach(i => i.reiniciar());
     const cuerpo = [...instruccionesTemplate];
 
     if (cuerpo.length === 0) {
@@ -493,7 +403,7 @@ export default class Hilo {
     params.forEach((p, i) => nuevoFrame.agregarVariable(p, valores[i] ?? null));
 
     // Reiniciar instrucciones antes de ejecutar
-    instruccionesTemplate.forEach(i => i.reiniciarParaLlamada ? i.reiniciarParaLlamada() : i.reiniciar());
+    instruccionesTemplate.forEach(i => i.reiniciar());
     const cuerpo = [...instruccionesTemplate];
 
     if (cuerpo.length === 0) {
@@ -522,7 +432,7 @@ export default class Hilo {
     const nuevoFrame = new Memoria();
     params.forEach((p, i) => nuevoFrame.agregarVariable(p, valores[i] ?? null));
 
-    instruccionesTemplate.forEach(i => i.reiniciarParaLlamada ? i.reiniciarParaLlamada() : i.reiniciar());
+    instruccionesTemplate.forEach(i => i.reiniciar());
 
     // EntradaMonitor toma el lock (o bloquea si está ocupado).
     // El lock se libera siempre en retornarFuncion() al detectar frame.instanciaMonitor.
@@ -563,12 +473,15 @@ export default class Hilo {
     }
   }
 
+  // Índice siguiente al } que cierra el bloque en el que se está parado,
+  // buscando desde `indice`. Cada instrucción con bloque (if, else, ciclos)
+  // abre uno y cada FinDeBloque cierra uno: el if y el else tienen cada uno su propio }.
   indiceDelBloqueQueCierraActual(indice) {
     let i = indice;
     let cantBloques = 1;
     while (cantBloques > 0) {
       if (this.bloque[i].esInstruccionConBloque()) cantBloques++;
-      if (this.bloque[i].esElse() || this.bloque[i].esFinDeBloque()) cantBloques--;
+      if (this.bloque[i].esFinDeBloque()) cantBloques--;
       i++;
     }
     return i;
@@ -578,8 +491,9 @@ export default class Hilo {
     return this.bloque.splice(0, this.indiceDelBloqueQueCierraActual(0));
   }
 
+  // Borra la instrucción con bloque que está en `indice` (ej. un else), su cuerpo y su }.
   borrarHastaFinDeBloqueDesde(indice) {
-    this.bloque.splice(indice, this.indiceDelBloqueQueCierraActual(indice));
+    this.bloque.splice(indice, this.indiceDelBloqueQueCierraActual(indice + 1) - indice);
   }
 
   irHastaElElseSiExiste() {
@@ -617,4 +531,17 @@ class Estado {
   desarrollo() { return this.texto; }
   getInstruccion() { return this.instruccion; }
   getMeta() { return this.meta; }
+
+  // Versión plana (clonable por postMessage) para la UI. Todo como string:
+  // `texto` puede ser un objeto (ej. print de un canal) y la UI lo muestra
+  // con textContent (ver traza.js).
+  serializar() {
+    return {
+      threadId:    this.thread,
+      threadLabel: this.threadLabel(),
+      instruccion: String(this.instruccion ?? ""),
+      operacion:   String(this.operacion),
+      desarrollo:  String(this.texto),
+    };
+  }
 }

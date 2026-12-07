@@ -289,6 +289,15 @@ main[hidden] {
   color: #6ee7a7;
 }
 
+/* Botones "Ver en Paso a paso" debajo de un deadlock encontrado por Verificar */
+.verificar-caminos {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0;
+  white-space: normal;
+}
+
 /* ── Visual ──────────────────────────────────────────────────────────── */
 
 #visual {
@@ -312,8 +321,18 @@ main[hidden] {
   border-bottom: 1px solid var(--color-fondo-2);
 }
 
+/* Ocultos a la vista pero no al teclado (con display: none no se podían enfocar) */
 #panel-vistas-switch input[type="checkbox"] {
-  display: none;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+#panel-vistas-switch input[type="checkbox"]:focus-visible + label {
+  outline: 2px solid var(--color-azul);
+  outline-offset: 2px;
 }
 
 #panel-vistas-switch label {
@@ -1018,11 +1037,16 @@ input[type="range"]::-webkit-slider-thumb {
 
 /* Mensaje final */
 
-.pap-mensaje-final {
+.pap-mensaje-final,
+#pap-reproduccion {
   font-size: 0.82rem;
   font-weight: 600;
   padding: 4px 12px;
   border-radius: 6px;
+}
+
+#pap-reproduccion[hidden] {
+  display: none;
 }
 
 .pap-mensaje-ok    { background: #1a2f1a; color: var(--color-verde); }

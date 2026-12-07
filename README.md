@@ -6,7 +6,7 @@ Simulador interactivo de concurrencia para uso educativo. Permite escribir pseud
 
 El objetivo es hacer visible lo que normalmente es invisible: el scheduler puede interrumpir un thread en cualquier punto entre instrucciones. Cada instrucción es atómica por sí sola (una lectura, una escritura, una operación), pero no las secuencias. La traza de ejecución muestra paso a paso qué hizo cada thread, en qué orden, y sobre qué valor operó.
 
-El slider de **probabilidad** controla el sesgo del scheduler: en 0 tiende a mantener el mismo thread corriendo (más secuencial), en el máximo cambia de thread con más frecuencia (más interleaving).
+El slider de **probabilidad** es la probabilidad de que el scheduler cambie de thread en cada paso (eligiendo otro thread preparado al azar). En 0 cada thread corre hasta bloquearse o terminar (ejecución secuencial); en el máximo cambia de thread en cada paso. Arranca en el primer nivel (1/6): con dos threads incrementando la misma variable sin sincronizar, la pérdida de escritura aparece en alrededor de 4 de cada 10 ejecuciones.
 
 ---
 
@@ -22,9 +22,11 @@ Thread(2){
 
 - `Thread(N)` crea N instancias del mismo bloque
 - `Thread(N, 'nombre')` crea N instancias con nombre — la traza muestra `TH N : Nombre`
-- `global Tipo nombre = valor` declara una variable compartida entre todos los threads
+- `global Tipo nombre = valor` declara una variable compartida entre todos los threads. El valor inicial se calcula antes de que arranquen los threads: puede ser una expresión con literales, listas y globales declaradas más arriba (`global Int n = a * 3 + 1`)
 - `local Tipo nombre = valor` declara una variable local al thread
 - Tipos disponibles: `Int`, `String`, `Bool`, `List`, `Semaphore`
+- `getId()` — id único del thread (el `N` de `TH N` en la traza)
+- `getIndex()` — posición del thread entre los N que creó su `Thread(N)` (de 0 a N-1); en un `process`, 0
 
 ## Operaciones implementadas
 
@@ -56,6 +58,7 @@ function Int nombreFuncion(Int param1, Int param2) {
 - El tipo de retorno es opcional
 - Los parámetros pueden llevar tipo o no
 - El interleaving puede ocurrir entre instrucciones de la función
+- Una función se puede llamar desde más arriba de donde está declarada; llamar a una que no existe es un error de sintaxis
 
 ## Semáforos
 
@@ -67,9 +70,9 @@ global Semaphore[] sems = new Semaphore[5](1, true)  // array de 5 semáforos fu
 ```
 
 - `s.acquire()` — pide un permiso. Si hay permisos disponibles (> 0), decrementa y sigue. Si no hay, bloquea el thread.
-- `s.release()` — libera un permiso. Si hay threads bloqueados, hace hand-off directo (sin incrementar). Si no hay, incrementa.
-- **Débil** (default): la estructura de espera es un Set — orden no garantizado al despertar
-- **Fuerte** (`true`): la estructura de espera es una Queue FIFO — despierta al que lleva más tiempo esperando
+- `s.release()` — libera un permiso.
+- **Débil** (default): suma el permiso y despierta a todos los que esperaban, que compiten por él: lo toma el primero que corre y los demás vuelven a esperar. Quién gana lo decide el scheduler (al azar en Ejecutar; Verificar explora a cada uno ganando)
+- **Fuerte** (`true`): cola FIFO — si hay threads esperando, el permiso pasa directo (sin incrementar el contador) al que lleva más tiempo esperando
 - Los semáforos no pueden tener contador negativo
 - El contador no es visible desde el pseudocódigo
 
@@ -104,12 +107,12 @@ Thread(2){
 
 - `class NombreClase { ... }` define una clase con atributos, constructor y métodos
 - `local Tipo nombre = valor` dentro de la clase declara un atributo con valor inicial
-- `constructor(params) { ... }` se ejecuta al crear la instancia — puede recibir parámetros
+- `constructor(params) { ... }` se ejecuta al crear la instancia — puede recibir parámetros. En una instancia global (o un monitor global) corre al declararla, antes de que arranquen los threads, así que solo puede asignar valores calculables en ese momento
 - `function nombre(params) { ... }` dentro de la clase define un método
 - `global NombreClase c = new NombreClase(args)` crea una instancia global compartida entre todos los threads
 - `local NombreClase c = new NombreClase(args)` crea una instancia local al thread — no se comparte
 - `c.metodo(args)` llama a un método sobre una instancia — el interleaving puede ocurrir entre instrucciones del método
-- `this.metodo(args)` dentro de un método llama a otro método de la misma instancia
+- `this.metodo(args)` (o directamente `metodo(args)`) dentro de un método llama a otro método de la misma instancia; en un monitor, eso es una re-entrada
 
 #### Modelo de memoria
 
@@ -193,8 +196,8 @@ condition nombreCondicion
 
 **Semántica:**
 - Las colas de variables de condición son **FIFO**
-- La pelea por el lock al despertar es **aleatoria** (no FIFO)
-- El monitor es **re-entrante**: si un método llama a otro método del mismo monitor, el lock no se suelta — se mantiene hasta que el método más externo termine
+- Cuando se suelta el lock, todos los que esperaban para entrar (incluidos los ya notificados) se despiertan y **compiten**: entra el primero que elige el scheduler y los demás vuelven a esperar (semántica Mesa). En Ejecutar el ganador es al azar; Verificar explora todos los ganadores posibles
+- El monitor es **re-entrante**: si un método llama a otro método del mismo monitor, el lock no se suelta — se mantiene hasta que el método más externo termine. Un `wait()` suelta el lock entero y, al recuperarlo, vuelve al mismo nivel de re-entrada
 - Se recomienda usar `while` en lugar de `if` para re-verificar la condición al despertar (patrón estándar de monitores)
 
 #### Arquitectura de monitores
@@ -316,13 +319,14 @@ Ejemplos de deadlock están en la categoría **Errores**:
 - [x] **Representación de objetos en variables/traza** — `Instancia.toString()` (`clase.js`) e `InstanciaMonitor.toString()` (`monitor.js`) ahora muestran los atributos internos (ej. `Contador(valor: 3)`) en vez de `[Contador]`, usando un helper común `formatearAtributos()` (`memoria.js`) con protección de recursión consistente entre ambas clases
 - [ ] ~~Resaltar en el editor la línea correspondiente al pasar el mouse sobre un paso de la traza~~ — **descartado por ahora**. Investigado: el parser no propaga número de línea a las instrucciones hoy, pero sería viable agregarlo asignando `instr.linea` después de cada `new` en `parser.js` (sin tocar las ~55 clases de `instrucciones.js`). Se descarta igual porque el beneficio pedagógico es marginal (el alumno ya ve la instrucción como texto en la traza) frente al costo: tocar ~55 puntos del parser y resolver qué pasa si el código se edita después de ejecutar (la línea quedaría desincronizada)
 
-### Model checking — modo "Verificar" (plan, no implementado)
+### Model checking — modo "Verificar"
 
 Idea: agregar un tercer modo de ejecución (junto a "Ejecutar" y "Paso a paso") que en vez de correr **un** entrelazado al azar (como hace hoy el scheduler probabilístico), **explora exhaustivamente todos los entrelazados posibles** de las instrucciones y reporta si alguno lleva a deadlock o si distintas variables globales pueden terminar con valores distintos según el orden — evidenciando race conditions sin que el usuario tenga que predecir nada de antemano.
 
 Decisión de diseño clave: **no agregar `assert` ni ninguna instrucción nueva al pseudocódigo**. Mezclar la propiedad a verificar con el algoritmo que se está modelando iría contra el espíritu del simulador (foco en concurrencia, no en programar tests). El explorador reporta automáticamente, sin configuración del usuario:
 1. **Deadlocks** — ¿existe algún camino que termine en deadlock? Si sí, guarda la secuencia exacta para poder cargarla en el visor de traza existente.
 2. **Rango de valores finales de cada variable global** — el conjunto de valores distintos observados al final de la ejecución, across todos los caminos explorados, con frecuencia de cada uno (ej. "`contador` terminó en 2 el 77% de los caminos, en 1 el 23%").
+3. **Salidas de consola posibles** — si los `print` de threads distintos pueden quedar en otro orden, las salidas distintas que puede dejar la consola, cada una con un botón para reproducirla en Paso a paso (ej. "Interleaving": `rojo · azul · rojo · azul`, `azul · azul · rojo · rojo`, …).
 
 #### Motor de exploración
 
@@ -330,39 +334,78 @@ Decisión de diseño clave: **no agregar `assert` ni ninguna instrucción nueva 
 
 El problema del explorador es distinto y no debe resolverse con el mismo método: si dos ramas hipotéticas del árbol de exploración (ej. "elegir Thread1 primero" vs. "elegir Thread2 primero") comparten la misma instancia mutable de `Semaphore`/`Canal`, lo que muta la rama A contamina el punto de partida de la rama B — se pierde el aislamiento entre ramas. Extender o reusar `clonar()` para esto arriesgaría además romper por descuido el caso 1 si en algún momento se comparte código entre ambos mecanismos.
 
-Por eso el enfoque elegido es **DFS por re-ejecución determinística**, sin clonar nada: para explorar una rama hermana, se re-parsea el código desde cero (barato, ya lo hace cada `iniciar()`) y se re-ejecuta el generador `decidirQuienSigueGen()` (`estadoGlobal.js`) forzando la secuencia de `threadIdForzado` que lleva a ese punto, más una elección nueva al final. Más costoso en CPU que clonar estado, pero mucho más seguro y no interfiere con el clonado existente.
+Por eso el enfoque elegido es **DFS por re-ejecución determinística**, sin clonar nada: para explorar una rama hermana, se re-parsea el código desde cero (barato, ya lo hace cada `iniciar()`) y se re-ejecuta el generador `resolverGen()` (`estadoGlobal.js`) forzando la secuencia de `threadIdForzado` que lleva a ese punto, más una elección nueva al final. Más costoso en CPU que clonar estado, pero mucho más seguro y no interfiere con el clonado existente.
 
 Si en el futuro la re-ejecución resulta demasiado lenta y hace falta clonado real para acelerar el explorador, ese debería ser un método **nuevo y separado** (ej. `clonarProfundo()`), usado *solo* por `explorador.js` — nunca una modificación de `clonar()`, para no arriesgar el comportamiento ya validado de threads dinámicos.
 
-**Poda esencial**: solo bifurcar en puntos donde `threadPreparados().length > 1`. Si hay un solo thread preparado, no hay elección real — seguir derecho sin gastar una rama. Reduce el árbol drásticamente en los ejemplos típicos de la materia.
+**Reducción de orden parcial: DPOR + sleep sets (implementada)**. Probar todos los entrelazados no es viable ni en programas chicos: 3 threads con un solo `n = n + 1` cada uno ya son 34.650 órdenes. Pero casi todos son equivalentes: dos pasos de threads distintos que no tocan el mismo recurso compartido —o que solo lo leen— dan el mismo resultado en cualquier orden. `Explorador.explorar()` usa DPOR (*dynamic partial order reduction*, Flanagan y Godefroid, POPL 2005) con *sleep sets* (Godefroid, 1996), el enfoque estándar de model checking sin estado por re-ejecución (el de herramientas como CHESS o Nidhugg):
 
-**Poda por sleep-set / partial-order reduction (implementada)**: `explorador.js` trackea qué recursos compartidos (variables globales, o semáforos/canales/monitores por identidad de objeto) toca cada instrucción, vía un colaborador `RegistroDependencias` (`dependencias.js`) que cada `Hilo` hospeda (`hilo.dependencias`). Se instrumentaron los puntos ya centralizados de acceso a memoria compartida — `hilo.leer()`/`escribir()`/`leerIndexado()`/`escribirIndexado()` en `hilos.js`, `Semaphore.acquire()`/`release()` en `semaforo.js`, `Canal.send()`/`receive()` en `canal.js`, `InstanciaMonitor.intentarTomarLock()`/`liberarLock()` y `VariableCondicion.encolar()`/`notificarUno()`/`notificarTodos()` en `monitor.js` — sin tocar ninguna de las ~58 clases de `instrucciones.js` (salvo 2 líneas mecánicas en `Notify`/`NotifyAll` para pasar `hilo` a la nueva firma de `notificarUno/Todos`).
+1. Corre una ejecución completa y anota, por cada paso, qué thread corrió, qué recursos compartidos tocó (y si leyó o escribió) y a qué threads habilitó (despertó o creó).
+2. Busca **carreras**: pares de pasos de threads distintos que chocan y que nada más ordena. El orden lo da la relación *happens-before*, llevada con relojes vectoriales: orden dentro de un thread, choques anteriores, y quién despertó o creó a quién.
+3. Por cada carrera agenda, en el estado anterior al primer paso del par, un thread que lleve al segundo paso sin pasar por el primero: uno de los *iniciales* de los pasos que van entre los dos y conducen al segundo (source-DPOR, Abdulla, Aronis, Jonsson y Sagonas, POPL 2014). Agendar directamente al thread del segundo paso, como en el algoritmo original, no alcanza combinado con sleep sets: en ese estado su próximo paso puede ser otro, y si duerme ahí la rama se pierde.
+4. Vuelve a correr desde el estado más profundo con algo agendado, hasta agotar. Los sleep sets evitan recorrer dos veces el mismo orden por ramas distintas.
 
-En cada bifurcación con candidatos `[c0, c1, ..., cn]`, `#candidatosRelevantes` sondea el **footprint completo** de cada candidato (todos los recursos que toca hasta bloquearse o terminar su bloque — no alcanza con mirar el primer paso ni el primer recurso, ver hallazgos abajo) y aplica la regla de ample-set: siempre se explora `c0`; un `ci` posterior solo se explora también si es *dependiente* de `c0` (comparte algún recurso). Si son independientes, ejecutar `c0` primero y `ci` después da el mismo estado que al revés, así que postergar `ci` no pierde ningún camino real.
+Está probado que así se alcanzan todos los deadlocks y todos los estados finales, corriendo una ejecución por cada orden distinto de los pasos que chocan, no una por cada entrelazado.
 
-**Detalle crítico de implementación**: cada sondeo de un candidato tiene que correr sobre el **mismo parseo/generador** que el sondeo de los demás candidatos de esa bifurcación (`#avanzarHasta` + `#sondearFootprint` compartiendo `estadoGlobal`) — si cada uno se sondeara en su propio `parsear()` independiente (como en un primer intento), los objetos `Semaphore`/`Canal`/`Monitor` de cada sondeo serían instancias distintas en memoria aunque representen "la misma" variable global del programa, y la comparación por identidad de referencia nunca coincidiría (bug real que se dio, corregido).
+**Qué cuenta como acceso compartido** (`dependencias.js`, registrado por turno: un micro-paso, o una función `atomic` entera): variables globales, distinguiendo lectura y escritura (`l` choca con `l[i]`, pero `l[0]` no choca con `l[1]`); atributos de cualquier instancia, aunque cada thread la tenga en una variable local; campos de un `Request`; operaciones de semáforos, canales y monitores, incluidos `wait`/`notify` (cambian quién tiene el lock); la consola (el orden de los `print` de threads distintos cambia la salida); y la "vida" de un hilo hijo, que decide el final de su padre (lo corte o no). Los objetos se identifican por orden de creación (`idRecurso`), con la cuenta reiniciada en cada ejecución, para poder comparar pasos de ejecuciones distintas (lo necesitan los sleep sets).
 
-**Resultados medidos** (antes → después de la poda, mismo hardware):
-- Mutex con 2 threads (`acquire`/`incremento`/`release`): 9.020 → 543 caminos, sigue sin falsos positivos (`contador` siempre 2).
-- Deadlock cruzado de 2 semáforos (T1 toma a→b, T2 toma b→a): 3.320 → 230 caminos, sigue encontrando el deadlock (14 caminos).
-- Mismo orden (sin deadlock posible): sigue en 0 deadlocks reportados en la muestra.
+Encima de eso, cuatro reducciones que no cambian lo que se encuentra:
 
-**Limitación medida y diagnosticada (no resuelta)**: con "Filósofos" (5 threads, array de semáforos indexado en runtime), la exploración no completa en tiempo razonable. Diagnóstico (sesión de 2026-08-01, aislando variables una por una):
-- **No es** un problema de la poda en sí — el ratio de parseos por camino explorado es idéntico (5.0) con o sin instrucciones locales extra antes del `acquire()`. La poda decide correctamente qué bifurcar en ambos casos.
-- **Sí hay** un costo real por instrucción local adicional dentro del bloque de cada thread: agregar una sola `local Int izq = 0` (sin siquiera usarla como índice de array) triplica el tiempo total para explorar el mismo número de caminos (1541ms vs 501ms para 3.000 caminos, mismo hardware) — es puro overhead de re-parsear y re-ejecutar un programa más largo, multiplicado por cada nodo sondeado del árbol.
-- **Conclusión**: no es un bug puntual arreglable con un fix chico. Es un límite estructural del enfoque elegido (sondeo por re-parseo completo en cada nodo, en vez de clonado de estado — ver la sección de arriba sobre por qué se evitó el clonado) que escala mal cuando se combinan más threads **y** más instrucciones locales por thread, que es exactamente el perfil de "Filósofos". Resolverlo de raíz requeriría optimizar el propio motor de sondeo (cachear resultados entre nodos hermanos, o revisar la decisión de evitar clonado de estado) — trabajo de una magnitud comparable a la ya invertida en esta poda, no una corrección menor.
+**Esperar no es un paso.** Un thread cuyo próximo paso solo lo dejaría esperando un recurso ocupado —el permiso de un semáforo débil, el lock de un monitor, o el que recupera después de un `wait`— cuenta como deshabilitado, como en el modelo clásico de DPOR con locks: no se lo elige mientras haya otro habilitado, y si no queda ninguno corre y se bloquea. Que espere y lo despierten, o que llegue después y encuentre el recurso libre, termina en el mismo estado; tratarlos como órdenes distintos era lo que hacía explotar Split mutex (unos 2^20 caminos con 10 vueltas, todos con el mismo resultado). La carrera con quien le ocupó el recurso se sigue buscando: si hubiera llegado antes, lo tomaba él (Flanagan y Godefroid buscan carreras también para el próximo paso de los threads deshabilitados). Hay dos excepciones, donde esperar sí cambia algo: el semáforo fuerte, porque anotarse arma la cola FIFO y la posición en ella importa; y un hilo hijo cuyo padre sigue vivo, porque al terminar el padre corta a los hijos preparados pero no a los bloqueados. Las consultas que lo deciden son de solo lectura (`recursoEsperado` en `instrucciones.js`, `accesoAlTomar` en `semaforo.js` y `monitor.js`).
 
-Se decidió (2026-08-01) no perseguir esa optimización de fondo y avanzar a la Etapa 3 con el explorador tal como está: útil y verificado para el caso central de la materia (2 threads: mutex, race conditions, deadlock cruzado).
+**Pasos agrupados.** Un thread sigue corriendo, sin punto de elección, mientras lo que hace no lo puede ver otro: micro-pasos sin accesos compartidos (variables locales, cuentas, llamadas) y accesos a lo que protege un lock que tiene (los atributos y las variables de condición del monitor en cuyo método está; no hay sintaxis para leerlos desde afuera). Es la reducción de Lipton (1975): tomar un lock se puede postergar, soltarlo se puede adelantar, y lo protegido no choca con nadie, así que una sección crítica entera es un solo paso. El paso termina cuando suelta el lock o hace algo no protegido (un `print`, una global). No se agrupan accesos protegidos mientras haya hijos cortables, por lo mismo que arriba.
 
-**Hallazgo adicional y corrección aplicada (2026-08-01, tras subir `maxCaminos` a 100.000 con progreso visible en la UI)**: con 2 filósofos, 20.000 caminos completos **no encontraban el deadlock conocido** — no por falta de caminos, sino porque el DFS es determinista: en cada bifurcación recorre siempre los mismos candidatos en el mismo orden (`idsPreparados` tal cual los expone `threadPreparados()`). Se confirmó a mano (forzando una secuencia específica con `ejecutarSecuencia`) que el deadlock **sí existe** en el árbol, pero el subárbol de "el primer thread en el orden natural siempre gana cada micro-decisión" es tan grande que agota cualquier `maxCaminos` razonable antes de que el DFS llegue a explorar variantes donde otro thread se adelanta.
+**Secciones críticas completas.** Un paso que toma el lock de un monitor y lo vuelve a soltar empieza y termina con el lock libre: otro paso así sobre el mismo monitor da lo mismo antes o después, si no comparten atributos ni variables de condición. Sus accesos al monitor mismo cuentan como una lectura del monitor entero: no chocan entre sí, pero sí con quien toma el lock y lo retiene entre pasos (eso deshabilita a los demás) y con quien lo espera.
 
-**Fix aplicado**: `Explorador.#barajar()` (Fisher-Yates) aleatoriza el orden de `idsPreparados` en cada bifurcación antes de pasarlo a `#candidatosRelevantes` — no cambia la corrección (sigue siendo exhaustivo si no hay límite) pero da cobertura mucho más pareja del espacio de caminos dentro de un `maxCaminos` finito. **Resultado medido**: 2 filósofos, 20.000 caminos → pasó de 0 a 5 deadlocks encontrados. Efecto secundario esperado: al igual que el modo "Ejecutar" normal (que también usa sorteo), corridas sucesivas de "Verificar" sobre un resultado truncado pueden variar entre sí — solo importa cuando `truncado: true`; una exploración completa sigue dando el mismo resultado siempre (agotó todo el árbol, el orden de recorrido no cambia qué existe).
+**Caché de estados.** Órdenes distintos de pasos que chocan pueden llegar al mismo estado: en Lectores-Escritores, dos lectores que entran al monitor en un orden u otro dejan `nLectores` en 2 igual, y todo lo que sigue es lo mismo. En cada punto de elección se calcula una huella del estado (`huella.js`: un hash de 128 bits de la memoria global, cada thread con sus instrucciones pendientes, variables y pila de llamadas, los semáforos, monitores y canales, y la consola), y si el estado ya se terminó de explorar la ejecución se corta ahí. Combinar caché con DPOR y sleep sets tiene dos trampas conocidas:
+- Las carreras entre pasos de antes del corte y pasos de después también agendan ramas (Yang, Chen, Gopalakrishnan y Kirby, SPIN 2008). Por eso cada estado guarda un resumen de los pasos que pasaron debajo de él —con qué threads y qué accesos de debajo los preceden en happens-before—, y al cortar se buscan las carreras contra ese resumen como si la ejecución hubiera seguido.
+- Un estado explorado con ciertos threads dormidos no cubre lo que empieza por ellos (Godefroid 1996): solo se corta si los que dormían entonces duermen también ahora.
 
-**Sigue sin resolver**: 5 filósofos (el ejemplo real del catálogo) continúa sin encontrar el deadlock incluso con la aleatorización — medido: ~7ms/camino, 2.000 caminos en 14s sin encontrarlo. A diferencia del caso de 2 threads, acá no parece ser sesgo del orden de recorrido sino pura combinatoria: con 5 threads compitiendo en anillo, la fracción de entrelazados que produce el ciclo completo de espera circular es mucho menor que con 2, así que hace falta explorar muchos más caminos (aun al azar) para tropezar con uno. No se investigó cuántos harían falta en la práctica.
+**Muestreo al azar como complemento**: si la exploración no termina en 20.000 ejecuciones, una de cada 10 se corre al azar de punta a punta. DPOR recorre primero las variantes del final de cada ejecución, y en un programa grande puede agotar `maxCaminos` sin probar órdenes distintos al principio. Las ejecuciones al azar son reales: lo que encuentran es válido, pero no forman parte de la garantía exhaustiva (que en ese caso ya no se cumplía). El umbral es alto porque con la caché hay programas que terminan después de miles de ejecuciones; antes de la caché era 500.
+
+**Verificación**. Contra tres referencias:
+- La fuerza bruta sin poda (todos los entrelazados de micro-pasos, sin caché), en todo programa donde termina: 7 casos armados y 69 programas chicos generados al azar dieron exactamente los mismos deadlocks, valores finales y salidas de consola.
+- Un segundo oráculo para programas medianos, donde la fuerza bruta no termina: también todos los entrelazados de micro-pasos, pero sin volver a recorrer un estado con la misma huella. No usa DPOR, ni pasos agrupados, ni esperas deshabilitadas, y su huella coincidió con la fuerza bruta en los 76 programas donde terminan los dos: 14 casos armados, 50 programas chicos y 59 más grandes generados al azar dieron exactamente lo mismo. En otros 22 ningún oráculo terminó; ahí todo lo que encontraron estaba también en el resultado de Verificar.
+- En el catálogo, donde ninguno de los dos oráculos termina: cada ejemplo, explorado con 5 órdenes al azar distintos, da exactamente los mismos deadlocks, valores finales y salidas, y contiene todo lo que encuentra la versión anterior.
+
+Los programas al azar mezclan semáforos débiles y fuertes, monitores con `wait`/`notify`/`notifyAll`, canales, `sleep`, hilos hijos que el padre corta, `print` y ciclos. Los casos armados más representativos quedaron como tests en `tests/explorador.test.js`, junto con la comparación contra la fuerza bruta en programas chicos. Los 44 ejemplos del catálogo que corren terminan la exploración completa.
+
+**Resultados** (ejecuciones que llegan al final, para una exploración completa; los tiempos son de Node en una PC de escritorio):
+
+| Programa | Todos los órdenes | Poda anterior | DPOR + sleep sets | Con esperas, pasos agrupados y caché |
+|---|---|---|---|---|
+| Race condition, 2 threads (`b2`) | 252 | 70 | 4 | 3 |
+| Race condition, 3 threads | 34.650 | 34.650 (11,7 s) | 36 (36 ms) | 23 (43 ms) |
+| Mutex, 2 threads (`s0`) | 758 | 84 | 4 | 2 |
+| Deadlock cruzado (`e4`) | 2.806 | 384 | 9 | 3 |
+| `repeat`/`for` con 2 threads (`c2`, `c3`) | más de 60.000 | no termina | 328 | ~75 |
+| Filósofos, 5 threads (`a3`, `a4`) | — | no termina (ni con 100.000) | ~1.700, en menos de 1 s, pero perdía salidas (ver abajo) | ~120, 0,3 s, siempre las 120 salidas |
+| Split mutex (`s1`) | — | — | no termina (100.000 en ~40 s) | **1** (10 ms) |
+| Lectores-Escritores (`m3`) | — | — | no termina (100.000 en ~70–80 s) | **~2.800** (17–20 s) |
+| Lectores-Escritores, prioridad escritores (`m4`) | — | — | no termina (100.000 en ~90 s) | **~2.000** (~12 s) |
+| Barrera (`m5`) | — | — | 7.689 (1,4–2,7 s) | 108 (0,1 s) |
+| Contador con semáforo (`cl2`) | — | — | 6.355 (1,2–1,5 s) | 10 (0,1 s) |
+| Threads dentro de proceso (`ch3`) | — | — | 86.700 (15–40 s) | 6.500 (4–6 s) |
+| Bakery (`a0`) | — | — | 3.764 (3,4–3,7 s) | 1.335 (3,6 s) |
+
+Ningún ejemplo del catálogo necesita más caminos que antes. Los muy chicos pueden tardar unas decenas de milisegundos más (la huella y los resúmenes tienen un costo fijo por ejecución), siempre debajo de medio segundo. En Lectores-Escritores la cuenta de caminos varía un poco entre corridas, por el orden al azar del primer intento; el resultado no.
+
+**Huecos encontrados al validar** (corregidos):
+- La regla de Flanagan y Godefroid con sleep sets perdía órdenes (paso 3 de arriba). En Filósofos (`a3` y `a4`), que se daban por explorados completos, según el orden al azar del primer intento aparecían entre 98 y 118 de las 120 salidas de consola posibles. El caso mínimo quedó como test: tres threads y dos semáforos, donde a veces faltaba el orden `A B C`.
+- De la poda anterior a DPOR: no registraba que el final de un padre corta a sus hijos (perdía los caminos donde el hijo corre antes); registraba `l` y `l[i]` como recursos distintos; una lectura `l[i]` dejaba una copia local de la lista y las lecturas siguientes no se veían; de una función `atomic` solo quedaba registrado el último micro-paso; y las ramas hijas se armaban desalineadas cuando había pasos sin elección antes de la bifurcación.
+
+**Limitaciones**:
+- Los programas donde el orden de muchas secciones críticas cambia los valores intermedios siguen siendo los más caros: las dos versiones de Lectores-Escritores terminan, pero tardan entre 12 y 20 s en Node (20 a 30 s en Chrome) y corren unas 15.000 a 20.000 ejecuciones (la mayoría se corta enseguida en un estado ya visto). Verificar muestra el progreso mientras tanto.
+- La caché ocupa memoria: un resumen por estado explorado (en Lectores-Escritores, unos 60.000 estados).
+- Contar la consola como recurso compartido tiene costo: un programa que imprime mucho desde varios threads explora un camino por cada orden posible de sus `print`. Es el precio de poder mostrar todas las salidas.
+- Con hilos hijos que su padre todavía puede cortar, sus esperas se exploran como pasos y las secciones críticas no se agrupan: ahí la exploración es como antes.
+- Bug del simulador encontrado al validar, que Verificar no puede ver: un hilo hijo comparte con su padre (y con sus hermanos) los objetos de instrucción de las funciones y métodos (`Hilo._crearHijoConContexto`). Si dos de ellos están a la vez dentro del mismo método, uno marca como resueltas las instrucciones del otro y una llamada termina sin hacer nada. Es estado compartido que no pasa por la memoria, así que en esos programas Verificar puede no ver todos los resultados posibles. Arreglarlo cambia lo que dan Ejecutar y Paso a paso en esos programas, así que no se tocó acá; el caso mínimo es un padre y un hijo que llaman a la vez al mismo método de un monitor.
+- Programas muy largos pueden cortarse por `maxCaminos` o `maxProfundidad`; en ese caso Verificar lo avisa ("exploración parcial").
 
 #### Arquitectura propuesta
 
 - `explorador.js` (nuevo) — motor puro sin DOM, mismo espíritu que `simulador.js`. Expone `explorar({ maxCaminos, maxProfundidad })` → `{ caminosExplorados, truncado, deadlocks: [...], valoresFinales: {...} }`.
+- `huella.js` — la huella (hash) de un estado de la ejecución, para la caché de estados de `explorar()`.
 - `explorador.worker.js` (nuevo) — mismo patrón que `simulador.worker.js`, corre la exploración en background y reporta progreso.
 - UI (`script.js`, `index.html`): botón "Verificar". Resultado tipo "✅ 1.240 caminos, sin deadlock, `contador` siempre en 2" o "⚠️ `contador` varía: 1 (23%), 2 (77%)" o "❌ deadlock en 4/1.240 caminos" — con botón para cargar el camino específico (deadlock o valor particular) en el visor de traza / paso a paso existente.
 
@@ -375,7 +418,7 @@ Se decidió (2026-08-01) no perseguir esa optimización de fondo y avanzar a la 
 3. [x] `maxCaminos` / `maxProfundidad` con corte y flag `truncado` (default `maxCaminos: 100000` — subido desde 20.000 una vez agregado el reporte de progreso en vivo en la UI, que hace aceptable que casos grandes tarden más si el usuario puede ver que avanza y cancelar cuando quiera; ver nota de performance arriba).
 4. [x] Captura de deadlock por rama: `ejecutarSecuencia` atrapa la excepción de `informarDeadlock()` y la devuelve como dato (`deadlock: mensaje`) en vez de propagarla — el DFS sigue con las demás ramas.
 5. [x] Reporte de valores finales por variable global: `valoresPorVariable` acumula, por nombre de variable, un `Map<valor, cantidadDeCaminos>`.
-6. [x] Poda de "no bifurcar con 1 solo preparado" — natural del punto 2 (`threadPreparados().length > 1` es la condición de bifurcación). Además se sumó la poda de bloqueo inmediato (`#candidatosRelevantes`, ver arriba).
+6. [x] Poda de "no bifurcar con 1 solo preparado" — natural del punto 2 (`threadPreparados().length > 1` es la condición de bifurcación). La poda que se sumó después (`#candidatosRelevantes`) fue reemplazada por DPOR + sleep sets (ver arriba).
 
 **Etapa 2 — tests de validación** (`tests/explorador.test.js`) — **completada con alcance ajustado**, 10 tests, todos en verde junto con la suite existente (35 tests totales, `npm test`, ~2.5s):
 
@@ -383,18 +426,18 @@ Se decidió (2026-08-01) no perseguir esa optimización de fondo y avanzar a la 
 - [x] Forzar secuencias distintas cambia el resultado de forma predecible (pérdida de escritura vs. ejecución secuencial completa).
 - [x] Deadlock clásico de semáforos cruzados se detecta sin reventar la ejecución (a nivel `ejecutarSecuencia`).
 - [x] `explorar()` sobre el texto **real** del ejemplo `b2` de `ejemplo.js` (race condition, 2 threads incrementando sin lock): reporta ambos valores finales posibles para `n` (`1` y `2`).
-- [x] `explorar()` sobre mutex con 2 threads: reporta un único valor final (`2`) en los 543 caminos podados — prueba negativa, sin falsos positivos.
-- [x] `explorar()` sobre deadlock cruzado de semáforos: encuentra deadlocks (14 de 230 caminos) sin abortar el resto del árbol.
+- [x] `explorar()` sobre mutex con 2 threads: reporta un único valor final (`2`) — prueba negativa, sin falsos positivos.
+- [x] `explorar()` sobre deadlock cruzado de semáforos: encuentra el deadlock sin abortar el resto del árbol.
 - [x] `explorar()` sobre el mismo caso pero con ambos threads tomando los semáforos en el mismo orden: cero deadlocks — prueba negativa de falsos positivos de deadlock.
 - [x] `maxCaminos` bajo a propósito: `truncado: true` se reporta correctamente.
 
-**No cubierto, y no se va a cubrir sin más trabajo**: los ejemplos reales de "Filósofos" (`ejemplo.js:366` y `:386`, 5 threads con array de semáforos indexado) no entran en un test razonable — se probaron manualmente (no quedó como test automatizado) y ni siquiera reducidos a 2 threads completan en menos de varios segundos, ver la limitación medida en la sección de arriba. No se agregó una versión reducida "a mano" como sustituto porque no aportaría una aserción distinta de las ya cubiertas con semáforos nombrados directamente — el problema es específicamente el patrón de array indexado, no el número de threads en sí.
+**Filósofos, ahora cubierto**: los ejemplos reales de "Filósofos" (5 threads con array de semáforos indexado) no completaban con la poda anterior. Con DPOR + sleep sets terminan la exploración completa en menos de un segundo y quedaron como test: `a3` encuentra el deadlock y `a4` confirma que no hay ninguno.
 
 **Etapa 3 — worker + UI**
 
-7. `explorador.worker.js`: mismo patrón que `simulador.worker.js`, corre `Explorador.explorar()` y postea progreso cada N caminos (para barra de progreso) y el resultado final.
-8. UI mínima: botón "Verificar" en `index.html`, resultado en texto plano en un panel nuevo (reusar estilos de `panel-error` / `panel` existentes en `style.css`).
-9. UI: cargar un camino específico (deadlock o el que produjo cada valor distinto) en el visor de traza / paso a paso ya existente — probablemente reusando `secuenciaPrevia` como input para `pasoapaso.worker.js` en modo "forzar esta secuencia exacta".
+7. [x] `explorador.worker.js`: mismo patrón que `simulador.worker.js`, corre `Explorador.explorar()` y postea progreso cada N caminos (para barra de progreso) y el resultado final.
+8. [x] UI mínima: botón "Verificar" en `index.html`, resultado en texto plano en un panel nuevo (reusar estilos de `panel-error` / `panel` existentes en `style.css`).
+9. [x] UI: cargar un camino de deadlock en Paso a paso — `verificar.js` muestra un botón por cada uno de los 3 caminos más cortos; `pasoapaso.worker.js` recibe la `secuencia` y la fuerza con las mismas reglas que `Explorador.ejecutarSecuencia` (`EstadoGlobal.usarReglasDeterministas()`: sin sorteo del scheduler, que es lo único que sortea). Lo mismo para cada valor final distinto: si una variable puede terminar con varios valores (una race condition), un botón "variable = valor" por cada uno reproduce un camino que termina así (`Explorador.explorar` guarda el primero en `caminoPorValor`). Y para cada salida de consola distinta (hasta 6, las más frecuentes), un botón "Ver salida N" (`salidasConsola`).
 
 Cada tarea de la Etapa 1 y 2 es commiteable por separado y verificable con `node --test`, sin depender de la UI — se puede parar en cualquier punto entre etapas y ya queda algo útil y probado.
 
@@ -431,7 +474,7 @@ lexer.js ──tokens──► parser.js ──instrucciones──► simulador.
 
 Hay dos modos de ejecución, cada uno con su propio worker:
 - **Ejecución completa** (`simulador.worker.js`): corre todo el programa de una vez y devuelve la traza completa al terminar.
-- **Paso a paso** (`pasoapaso.worker.js` + `pasoapaso.js`): expone un método para avanzar de a una instrucción, permitiendo pausar, ir manual o automático, y ver el estado de cada thread (preparado/bloqueado/durmiendo/terminado) en tiempo real.
+- **Paso a paso** (`pasoapaso.worker.js` + `pasoapaso.js`): expone un método para avanzar de a una instrucción, permitiendo pausar, ir manual o automático, volver un paso atrás (el worker anota qué thread corrió en cada paso y, para retroceder, vuelve a correr el programa de cero repitiendo esas elecciones: lo único que sortea es el scheduler, así que se reproduce exactamente la misma ejecución), y ver el estado de cada thread (preparado/bloqueado/durmiendo/terminado) en tiempo real.
 
 ### Archivos
 
@@ -454,6 +497,6 @@ Hay dos modos de ejecución, cada uno con su propio worker:
 | `clase.js` | Clases `Clase` e `Instancia` para el modelo de objetos |
 | `monitor.js` | Clases `Monitor`, `InstanciaMonitor` y `VariableCondicion` |
 | `canal.js` | Clases `Canal` y `Request` para comunicación por mensajes |
-| `listaCircular.js` | Estructura para ciclos con interleaving |
+| `traza.js` | Arma en el DOM las entradas de la traza (con `textContent`), para Ejecutar/Comparar y Paso a paso |
 | `ejemplo.js` | Ejemplos precargados por categoría |
 | `errores.js` | Clase ErrorSimulador para errores de parse y runtime |
