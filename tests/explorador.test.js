@@ -961,3 +961,42 @@ test("explorar() ve que pasar un objeto a texto lee su estado", () => {
   `).explorar();
   assert.deepEqual(valoresDe(r, "s"), ["c: C(v: 0)", "c: C(v: 1)"]);
 });
+
+test("explorar() encuentra el deadlock de monitores cruzados aunque el segundo llegue por parámetro", () => {
+  // Una sección crítica corre como un solo paso (ver Explorador.#sigueSolo),
+  // pero no hasta tomar otro lock: tiene que poder correr otro thread entre
+  // que A tiene M y pide N. Antes, sin un acceso no protegido en el medio
+  // (acá el monitor llega por parámetro, no por una global), A tomaba M y N
+  // de una sola vez y la espera circular no aparecía.
+  const r = new Explorador(`
+    monitor M {
+      local Int n = 0
+      function f(otro) {
+        otro.g()
+      }
+      function g() {
+        n = n + 1
+      }
+    }
+    monitor N {
+      local Int n = 0
+      function f(otro) {
+        otro.g()
+      }
+      function g() {
+        n = n + 1
+      }
+    }
+    global M m = new M()
+    global N k = new N()
+    Thread(1, 'A'){
+      m.f(k)
+    }
+    Thread(1, 'B'){
+      k.f(m)
+    }
+  `).explorar();
+  assert.equal(r.truncado, false);
+  assert.ok(r.deadlocks.length > 0);
+  assert.deepEqual(valoresDe(r, "m"), ["M(n: 1)"]);
+});

@@ -20,6 +20,10 @@ class Instruccion {
   // tomarlo cuando pueda (ver Semaphore.accesoAlTomar); si no, null.
   recursoEsperado(hilo) { return null; }
 
+  // Para el Explorador: el monitor cuyo lock va a intentar tomar el próximo
+  // paso de esta instrucción, o null.
+  monitorQueToma(hilo) { return null; }
+
   toString() {
     throw new Error("Debes implementar toString() en la subclase de Instruccion");
   }
@@ -1118,6 +1122,14 @@ export class EntradaMonitor extends Instruccion {
     return inst instanceof InstanciaMonitor ? inst.accesoAlTomar(hilo) : null;
   }
 
+  // El monitor viene ya dado (Hilo.llamarMetodoMonitor), aunque falte el
+  // micro-paso que lo "resuelve"
+  monitorQueToma() {
+    if (this.resuelto) return null;
+    const inst = this.instanciaExpr.resolverPuro();
+    return inst instanceof InstanciaMonitor ? inst : null;
+  }
+
   toString() { return `[EntradaMonitor]`; }
 }
 
@@ -1167,6 +1179,10 @@ export class Wait extends Instruccion {
   recursoEsperado(hilo) {
     if (this.resuelto || !this.notificada || !this.condicionExpr.estaResuelto()) return null;
     return hilo.getMonitorActivo()?.accesoAlTomar(hilo) ?? null;
+  }
+
+  monitorQueToma(hilo) {
+    return this.resuelto || !this.notificada ? null : hilo.getMonitorActivo();
   }
 
   toString() { return `wait()`; }

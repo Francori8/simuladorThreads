@@ -263,13 +263,19 @@ export default class Explorador {
   //    esté bloqueado o listo cuando su padre termina cambia el final. Y
   //    salvo los atributos de un monitor que alguien lee sin su lock (al
   //    pasarlo a texto, `noProtegidos`): ese puede ver la sección a medias.
-  // Y nunca sigue si habilitó o cortó a otro thread, o si ya no está habilitado.
+  // Y nunca sigue si habilitó o cortó a otro thread, o si ya no está
+  // habilitado. Ni antes de tomar un segundo lock: entre tener uno y pedir
+  // otro tiene que poder correr otro thread, o se pierde la espera circular
+  // de dos monitores tomados en orden cruzado.
   static #sigueSolo(estadoGlobal, micro, estado, noProtegidos) {
     if (micro.hilo === null || micro.soloEspero || micro.habilito.length > 0 || micro.corto.length > 0) return false;
     if (!estado.habilitados.includes(micro.hilo)) return false;
+    const hilo = estadoGlobal.threads[micro.hilo];
+    const proximoLock = hilo.proximaInstruccion?.monitorQueToma?.(hilo);
+    if (proximoLock && proximoLock.lock !== hilo && hilo.monitoresTomados().length > 0) return false;
     if (micro.accesos.length === 0) return true;
     if (estadoGlobal.threads.some(th => Explorador.#cortable(th))) return false;
-    const protegidos = new Set(estadoGlobal.threads[micro.hilo].monitoresTomados().flatMap(m => m.recursosProtegidos()));
+    const protegidos = new Set(hilo.monitoresTomados().flatMap(m => m.recursosProtegidos()));
     return micro.accesos.every(a => protegidos.has(a.base) && !noProtegidos.has(a.base));
   }
 
