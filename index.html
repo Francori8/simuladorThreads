@@ -30,8 +30,8 @@
         <div class="header-controles">
           <label class="config-label" for="porcentaje" title="Probabilidad de que el scheduler cambie de thread en cada paso. En 0 cada thread corre hasta bloquearse o terminar (ejecución secuencial); al máximo cambia de thread en cada paso (máximo interleaving).">Probabilidad ⓘ</label>
           <input type="range" name="porcentaje" id="porcentaje" min="0" max="6" value="1" title="Probabilidad de que el scheduler cambie de thread en cada paso. En 0 cada thread corre hasta bloquearse o terminar (ejecución secuencial); al máximo cambia de thread en cada paso (máximo interleaving)." />
-          <span class="config-label" id="limite-label" title="Máxima cantidad de vueltas que puede dar un while/repeat. Evita que un bucle mal sincronizado (ej. una condición que ningún thread cumple) cuelgue el simulador.">Límite ⓘ</span>
-          <div class="limite-ciclos-opciones" role="group" aria-labelledby="limite-label" title="Máxima cantidad de vueltas que puede dar un while/repeat. Evita que un bucle mal sincronizado (ej. una condición que ningún thread cumple) cuelgue el simulador.">
+          <span class="config-label" id="limite-label" title="Máxima cantidad de vueltas que puede dar un while/repeat. Evita que un bucle mal sincronizado (ej. una condición que ningún thread cumple) cuelgue el simulador. Verificar también lo respeta.">Límite ⓘ</span>
+          <div class="limite-ciclos-opciones" role="group" aria-labelledby="limite-label" title="Máxima cantidad de vueltas que puede dar un while/repeat. Evita que un bucle mal sincronizado (ej. una condición que ningún thread cumple) cuelgue el simulador. Verificar también lo respeta.">
             <input type="radio" name="limite" id="limite-5" value="5" />
             <label for="limite-5">5</label>
             <input type="radio" name="limite" id="limite-10" value="10" checked />
@@ -63,7 +63,7 @@ Thread(2){
           <button id="cancelar" hidden>Cancelar</button>
           <button id="btn-pasoapaso" class="btn-secundario">Paso a paso</button>
           <button id="btn-comparar" class="btn-secundario" title="Corre el mismo código dos veces con dos scheduling distintos, para ver el no-determinismo en acción">Comparar 2 ejecuciones</button>
-          <button id="btn-verificar" class="btn-secundario" title="Explora exhaustivamente todos los entrelazados posibles (dentro de un límite) para detectar deadlocks y todos los valores finales posibles de cada variable global">Verificar</button>
+          <button id="btn-verificar" class="btn-secundario" title="Explora exhaustivamente todos los entrelazados posibles (dentro de un límite) para detectar deadlocks, todos los valores finales posibles de cada variable global y todas las salidas de consola posibles">Verificar</button>
           <button id="btn-verificar-cancelar" class="btn-secundario" hidden>Cancelar verificación</button>
           <button id="btn-compartir" class="btn-secundario" title="Copiar un link que abre el simulador con este código cargado">Compartir</button>
         </div>

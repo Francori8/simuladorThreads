@@ -37,6 +37,12 @@ const PASOS_TOUR = [
     posicion: "top",
   },
   {
+    selector: "#btn-verificar",
+    titulo: "Verificar",
+    texto: "En vez de una ejecución al azar, prueba todos los entrelazados posibles: te dice si alguno termina en deadlock, qué valores finales puede tener cada variable global y qué salidas puede dejar la consola, y cada resultado se puede ver en Paso a paso.",
+    posicion: "top",
+  },
+  {
     selector: "#btn-compartir",
     titulo: "Compartir",
     texto: "Copia un link que abre el simulador con este mismo código ya cargado, ideal para mandarle un ejemplo a alguien.",
@@ -46,6 +52,18 @@ const PASOS_TOUR = [
     selector: "#porcentaje",
     titulo: "Probabilidad de cambio de thread",
     texto: "Probabilidad de cambiar de thread en cada paso: en 0 cada thread corre hasta terminar o bloquearse; más arriba, más interleaving (y más race conditions visibles).",
+    posicion: "bottom",
+  },
+  {
+    selector: ".limite-ciclos-opciones",
+    titulo: "Límite de vueltas",
+    texto: "Máximo de vueltas que puede dar cada while o repeat, para que un ciclo mal sincronizado no cuelgue el simulador. Verificar también lo respeta.",
+    posicion: "bottom",
+  },
+  {
+    selector: "#panel-vistas-switch",
+    titulo: "Paneles",
+    texto: "Elegí qué paneles ver: las variables globales, la consola y la traza de ejecución.",
     posicion: "bottom",
   },
 ];
@@ -79,6 +97,21 @@ const PASOS_TOUR_PASOAPASO = [
     selector: "#pap-anterior",
     titulo: "Anterior",
     texto: "Vuelve un paso atrás: la ejecución se repite igual hasta el paso anterior, así podés mirar de nuevo qué pasó (también después de un deadlock).",
+    posicion: "top",
+  },
+];
+
+const PASOS_TOUR_VERIFICAR = [
+  {
+    selector: "#panel-verificar",
+    titulo: "Resultado de Verificar",
+    texto: "Resume todos los entrelazados posibles: si alguno termina en deadlock, qué valores finales puede tener cada variable global y qué salidas puede dejar la consola. Si dice \"exploración parcial\", se llegó al límite de caminos y lo que falta no está garantizado.",
+    posicion: "top",
+  },
+  {
+    selector: "#panel-verificar .verificar-caminos",
+    titulo: "Ver un camino",
+    texto: "Cada botón abre en Paso a paso un entrelazado que llega a ese resultado: lo podés seguir paso por paso, volver con Anterior o tomar el control con Manual.",
     posicion: "top",
   },
 ];
@@ -137,6 +170,8 @@ function cargar() {
   });
   $("#btn-verificar").addEventListener("click", () => {
     iniciarVerificacion($("#codigo").value, limiteDeRepeticionesActual());
+    // Verificar puede tardar: el tour espera el resultado hasta 10 minutos
+    tourAlAparecer("#panel-verificar .verificar-caminos", PASOS_TOUR_VERIFICAR, "tour-verificar-visto", 600000);
   });
   $("#btn-verificar-cancelar").addEventListener("click", cancelarVerificacion);
   $("#btn-comparar").addEventListener("click", () => {
@@ -209,20 +244,31 @@ function guardarCodigoEnLocalStorageConDebounce() {
 }
 
 // Espera a que `selector` aparezca en el DOM (el panel se llena async vía Worker)
-// y recién ahí lanza el tour correspondiente. Se rinde tras 5s por si nunca aparece.
-function tourAlAparecer(selector, pasos, storageKey) {
-  if (localStorage.getItem(storageKey)) return;
+// y recién ahí lanza el tour correspondiente. Se rinde tras `esperaMaxima` ms por si nunca aparece.
+// Un solo observador por tour aunque se apriete el botón varias veces, y si
+// ya hay otro tour en pantalla no se abre encima (queda para la próxima).
+const toursEsperando = new Set();
+function tourAlAparecer(selector, pasos, storageKey, esperaMaxima = 5000) {
+  if (localStorage.getItem(storageKey) || toursEsperando.has(storageKey)) return;
+  const lanzar = () => {
+    if (!document.querySelector(".tour-overlay")) iniciarTour(pasos, { storageKey });
+  };
   if (document.querySelector(selector)) {
-    iniciarTour(pasos, { storageKey });
+    lanzar();
     return;
   }
+  toursEsperando.add(storageKey);
+  const dejarDeEsperar = () => {
+    observer.disconnect();
+    toursEsperando.delete(storageKey);
+  };
   const observer = new MutationObserver(() => {
     if (!document.querySelector(selector)) return;
-    observer.disconnect();
-    iniciarTour(pasos, { storageKey });
+    dejarDeEsperar();
+    lanzar();
   });
   observer.observe(document.body, { childList: true, subtree: true });
-  setTimeout(() => observer.disconnect(), 5000);
+  setTimeout(dejarDeEsperar, esperaMaxima);
 }
 
 async function cargarCodigoInicial() {

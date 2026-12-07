@@ -24,7 +24,7 @@ Thread(2){
 - `Thread(N, 'nombre')` crea N instancias con nombre — la traza muestra `TH N : Nombre`
 - `global Tipo nombre = valor` declara una variable compartida entre todos los threads. El valor inicial se calcula antes de que arranquen los threads: puede ser una expresión con literales, listas y globales declaradas más arriba (`global Int n = a * 3 + 1`)
 - `local Tipo nombre = valor` declara una variable local al thread
-- Tipos disponibles: `Int`, `String`, `Bool`, `List`, `Semaphore`
+- Tipos disponibles: `Int`, `String`, `Bool`, `List`, `Semaphore`, `Semaphore[]`, `Channel`, y el nombre de una clase o un monitor declarados en el programa
 - `getId()` — id único del thread (el `N` de `TH N` en la traza)
 - `getIndex()` — posición del thread entre los N que creó su `Thread(N)` (de 0 a N-1); en un `process`, 0
 
@@ -249,7 +249,7 @@ process Servidor(c) {
 - Se ejecuta en runtime: cada vez que el flujo llega a esa instrucción, lanza N hilos hijos
 - Los hijos reciben un **snapshot** de la memoria local del padre al momento de ser lanzados — si el padre después modifica `req`, los hijos no lo ven
 - Los hijos pueden leer variables del padre como si fueran propias (via `_memoriaContextoPadre`)
-- Los hijos mueren cuando terminan su bloque; el padre sigue ejecutando independientemente
+- Un hijo termina cuando termina su bloque, o antes: cuando su padre termina, corta a los hijos que siguen corriendo (ver el ejemplo "Padre mata hijos al terminar"). Hoy un hijo que en ese momento está bloqueado o durmiendo no se corta, y sigue después
 
 #### Modelo del buffer
 
@@ -299,16 +299,16 @@ Ejemplos de deadlock están en la categoría **Errores**:
 ### Para v1
 
 - **Verificación general** — correr todos los ejemplos y asegurarse que todo ande antes de taggear v1
-- **Más ejemplos** — filósofos, sleeping barber, Dekker, pipeline, fan-out
+- **Más ejemplos** — sleeping barber, Dekker, fan-out (Filósofos y Pipeline ya están en el catálogo)
 
 ### Ideas para v1+
 
 - [x] **Web Worker** — implementado en `simulador.worker.js`, mueve la ejecución completa fuera del main thread
-- [x] **Traza paso a paso** — implementado en `pasoapaso.js` + `pasoapaso.worker.js`
+- [x] **Traza paso a paso** — implementado en `pasoapaso.js` + `pasoapaso.worker.js`, con modo Auto, Manual (elegís qué thread avanza) y "← Anterior" para volver un paso
 
 - **Otras formas de visualización** — línea de tiempo estilo Gantt, vista de memoria compartida en tiempo real
 
-- **Muerte de hijos al morir el padre** — si un proceso padre termina, los threads hijos que lanzó dinámicamente también deberían terminar
+- [x] **Muerte de hijos al morir el padre** — si un proceso padre termina, corta a los threads hijos que lanzó dinámicamente (`terminarHilosHijos` en `estadoGlobal.js`)
 
 ### Mejoras educativas de UX
 
@@ -322,10 +322,10 @@ Ejemplos de deadlock están en la categoría **Errores**:
 
 ### Model checking — modo "Verificar"
 
-Idea: agregar un tercer modo de ejecución (junto a "Ejecutar" y "Paso a paso") que en vez de correr **un** entrelazado al azar (como hace hoy el scheduler probabilístico), **explora exhaustivamente todos los entrelazados posibles** de las instrucciones y reporta si alguno lleva a deadlock o si distintas variables globales pueden terminar con valores distintos según el orden — evidenciando race conditions sin que el usuario tenga que predecir nada de antemano.
+Un tercer modo de ejecución (junto a "Ejecutar" y "Paso a paso") que en vez de correr **un** entrelazado al azar (como hace el scheduler probabilístico), **explora exhaustivamente todos los entrelazados posibles** de las instrucciones y reporta si alguno lleva a deadlock, si distintas variables globales pueden terminar con valores distintos según el orden, y qué salidas puede dejar la consola — evidenciando race conditions sin que el usuario tenga que predecir nada de antemano.
 
 Decisión de diseño clave: **no agregar `assert` ni ninguna instrucción nueva al pseudocódigo**. Mezclar la propiedad a verificar con el algoritmo que se está modelando iría contra el espíritu del simulador (foco en concurrencia, no en programar tests). El explorador reporta automáticamente, sin configuración del usuario:
-1. **Deadlocks** — ¿existe algún camino que termine en deadlock? Si sí, guarda la secuencia exacta para poder cargarla en el visor de traza existente.
+1. **Deadlocks** — ¿existe algún camino que termine en deadlock? Si sí, guarda la secuencia exacta para poder cargarla en Paso a paso.
 2. **Rango de valores finales de cada variable global** — el conjunto de valores distintos observados al final de la ejecución, across todos los caminos explorados, con frecuencia de cada uno (ej. "`contador` terminó en 2 el 77% de los caminos, en 1 el 23%").
 3. **Salidas de consola posibles** — si los `print` de threads distintos pueden quedar en otro orden, las salidas distintas que puede dejar la consola, cada una con un botón para reproducirla en Paso a paso (ej. "Interleaving": `rojo · azul · rojo · azul`, `azul · azul · rojo · rojo`, …).
 
@@ -402,25 +402,26 @@ Ningún ejemplo del catálogo necesita más caminos que antes. Los muy chicos pu
 - Con hilos hijos que su padre todavía puede cortar, sus esperas se exploran como pasos y las secciones críticas no se agrupan: ahí la exploración es como antes.
 - Programas muy largos pueden cortarse por `maxCaminos` o `maxProfundidad`; en ese caso Verificar lo avisa ("exploración parcial").
 
-#### Arquitectura propuesta
+#### Arquitectura
 
-- `explorador.js` (nuevo) — motor puro sin DOM, mismo espíritu que `simulador.js`. Expone `explorar({ maxCaminos, maxProfundidad })` → `{ caminosExplorados, truncado, deadlocks: [...], valoresFinales: {...} }`.
+- `explorador.js` — motor puro sin DOM, mismo espíritu que `simulador.js`. Expone `explorar({ maxCaminos, maxProfundidad, onProgreso })` → `{ caminosExplorados, truncado, deadlocks, valoresPorVariable, caminoPorValor, salidasConsola }` (ver el comentario de `explorar`), y `ejecutarSecuencia(secuencia)` para correr un camino forzado.
+- `dependencias.js` — el registro de accesos compartidos de cada paso, que usa el análisis de carreras.
 - `huella.js` — la huella (hash) de un estado de la ejecución, para la caché de estados de `explorar()`.
-- `explorador.worker.js` (nuevo) — mismo patrón que `simulador.worker.js`, corre la exploración en background y reporta progreso.
-- UI (`script.js`, `index.html`): botón "Verificar". Resultado tipo "✅ 1.240 caminos, sin deadlock, `contador` siempre en 2" o "⚠️ `contador` varía: 1 (23%), 2 (77%)" o "❌ deadlock en 4/1.240 caminos" — con botón para cargar el camino específico (deadlock o valor particular) en el visor de traza / paso a paso existente.
+- `explorador.worker.js` — mismo patrón que `simulador.worker.js`, corre la exploración en background y reporta progreso.
+- UI (`verificar.js`, botón "Verificar" en `index.html`): un resumen como "1.240 caminos explorados (exploración completa)", "✅ Sin deadlock en los caminos explorados." o "❌ Deadlock encontrado en 4 de 1.240 caminos.", los valores finales de cada variable ("⚠️ `contador`: 1 (23%), 2 (77%)") y las salidas de consola posibles. Cada resultado tiene un botón que lo reproduce en Paso a paso: "Ver en Paso a paso" para un deadlock, "variable = valor" para un valor final, "Ver salida N" para una salida.
 
 #### Plan de trabajo (tareas chicas y verificables)
 
 **Etapa 1 — motor puro, sin worker ni UI**
 
 1. [x] `explorador.js`: `Explorador.ejecutarSecuencia(secuencia)` re-parsea y re-ejecuta forzando `threadIdForzado` en modo manual (sin sorteo — determinista). Validado con test de determinismo entre corridas repetidas.
-2. [x] Bifurcación real: `ejecutarSecuencia(secuencia, { detenerEnBifurcacion })` corta apenas hay más de un thread preparado sin resolver por la secuencia forzada, y `explorar()` recursa una vez por cada elección (`explorarDesde`).
-3. [x] `maxCaminos` / `maxProfundidad` con corte y flag `truncado` (default `maxCaminos: 100000` — subido desde 20.000 una vez agregado el reporte de progreso en vivo en la UI, que hace aceptable que casos grandes tarden más si el usuario puede ver que avanza y cancelar cuando quiera; ver nota de performance arriba).
+2. [x] Bifurcación real: `ejecutarSecuencia(secuencia, { detenerEnBifurcacion })` corta apenas hay más de un thread preparado sin resolver por la secuencia forzada. (La primera versión de `explorar()` recursaba una vez por cada elección; hoy es DPOR, ver arriba.)
+3. [x] `maxCaminos` / `maxProfundidad` con corte y flag `truncado` (default `maxCaminos: 100000` — subido desde 20.000 una vez agregado el reporte de progreso en vivo en la UI, que hace aceptable que casos grandes tarden más si el usuario puede ver que avanza y cancelar cuando quiera).
 4. [x] Captura de deadlock por rama: `ejecutarSecuencia` atrapa la excepción de `informarDeadlock()` y la devuelve como dato (`deadlock: mensaje`) en vez de propagarla — el DFS sigue con las demás ramas.
 5. [x] Reporte de valores finales por variable global: `valoresPorVariable` acumula, por nombre de variable, un `Map<valor, cantidadDeCaminos>`.
 6. [x] Poda de "no bifurcar con 1 solo preparado" — natural del punto 2 (`threadPreparados().length > 1` es la condición de bifurcación). La poda que se sumó después (`#candidatosRelevantes`) fue reemplazada por DPOR + sleep sets (ver arriba).
 
-**Etapa 2 — tests de validación** (`tests/explorador.test.js`) — **completada con alcance ajustado**, 10 tests, todos en verde junto con la suite existente (35 tests totales, `npm test`, ~2.5s):
+**Etapa 2 — tests de validación** (`tests/explorador.test.js`) — **completada con alcance ajustado**: 10 tests en ese momento (hoy son 39, y `npm test` corre 105 en total, ~40 s, la mayor parte explorando Lectores-Escritores):
 
 - [x] Determinismo de `ejecutarSecuencia([])` entre corridas repetidas.
 - [x] Forzar secuencias distintas cambia el resultado de forma predecible (pérdida de escritura vs. ejecución secuencial completa).
@@ -431,11 +432,11 @@ Ningún ejemplo del catálogo necesita más caminos que antes. Los muy chicos pu
 - [x] `explorar()` sobre el mismo caso pero con ambos threads tomando los semáforos en el mismo orden: cero deadlocks — prueba negativa de falsos positivos de deadlock.
 - [x] `maxCaminos` bajo a propósito: `truncado: true` se reporta correctamente.
 
-**Filósofos, ahora cubierto**: los ejemplos reales de "Filósofos" (5 threads con array de semáforos indexado) no completaban con la poda anterior. Con DPOR + sleep sets terminan la exploración completa en menos de un segundo y quedaron como test: `a3` encuentra el deadlock y `a4` confirma que no hay ninguno.
+**Filósofos, ahora cubierto**: los ejemplos reales de "Filósofos" (5 threads con array de semáforos indexado) no completaban con la poda anterior. Hoy terminan la exploración completa en ~120 caminos y quedaron como test: `a3` encuentra el deadlock y `a4` confirma que no hay ninguno.
 
 **Etapa 3 — worker + UI**
 
-7. [x] `explorador.worker.js`: mismo patrón que `simulador.worker.js`, corre `Explorador.explorar()` y postea progreso cada N caminos (para barra de progreso) y el resultado final.
+7. [x] `explorador.worker.js`: mismo patrón que `simulador.worker.js`, corre `Explorador.explorar()` y postea el progreso (como mucho cada ~200 ms) y el resultado final.
 8. [x] UI mínima: botón "Verificar" en `index.html`, resultado en texto plano en un panel nuevo (reusar estilos de `panel-error` / `panel` existentes en `style.css`).
 9. [x] UI: cargar un camino de deadlock en Paso a paso — `verificar.js` muestra un botón por cada uno de los 3 caminos más cortos; `pasoapaso.worker.js` recibe la `secuencia` y la fuerza con las mismas reglas que `Explorador.ejecutarSecuencia` (`EstadoGlobal.usarReglasDeterministas()`: sin sorteo del scheduler, que es lo único que sortea). Lo mismo para cada valor final distinto: si una variable puede terminar con varios valores (una race condition), un botón "variable = valor" por cada uno reproduce un camino que termina así (`Explorador.explorar` guarda el primero en `caminoPorValor`). Y para cada salida de consola distinta (hasta 6, las más frecuentes), un botón "Ver salida N" (`salidasConsola`).
 
@@ -472,9 +473,10 @@ lexer.js ──tokens──► parser.js ──instrucciones──► simulador.
 
 `simulador.js` no toca el DOM: recibe código y devuelve datos (traza, variables, consola). Esto es lo que permite correrlo tanto en el hilo principal (`script.js`) como dentro de un Web Worker (`simulador.worker.js`, `pasoapaso.worker.js`) sin congelar la UI durante ejecuciones largas.
 
-Hay dos modos de ejecución, cada uno con su propio worker:
-- **Ejecución completa** (`simulador.worker.js`): corre todo el programa de una vez y devuelve la traza completa al terminar.
+Hay tres modos de ejecución, cada uno con su propio worker:
+- **Ejecución completa** (`simulador.worker.js`): corre todo el programa de una vez y devuelve la traza completa al terminar. "Comparar 2 ejecuciones" usa el mismo worker, uno por columna.
 - **Paso a paso** (`pasoapaso.worker.js` + `pasoapaso.js`): expone un método para avanzar de a una instrucción, permitiendo pausar, ir manual o automático, volver un paso atrás (el worker anota qué thread corrió en cada paso y, para retroceder, vuelve a correr el programa de cero repitiendo esas elecciones: lo único que sortea es el scheduler, así que se reproduce exactamente la misma ejecución), y ver el estado de cada thread (preparado/bloqueado/durmiendo/terminado) en tiempo real.
+- **Verificar** (`explorador.worker.js` + `verificar.js`): explora todos los entrelazados posibles (ver "Model checking — modo Verificar") y reporta deadlocks, valores finales y salidas de consola, cada uno con un camino para reproducir en Paso a paso.
 
 ### Archivos
 
@@ -498,5 +500,12 @@ Hay dos modos de ejecución, cada uno con su propio worker:
 | `monitor.js` | Clases `Monitor`, `InstanciaMonitor` y `VariableCondicion` |
 | `canal.js` | Clases `Canal` y `Request` para comunicación por mensajes |
 | `traza.js` | Arma en el DOM las entradas de la traza (con `textContent`), para Ejecutar/Comparar y Paso a paso |
+| `verificar.js` | Modo Verificar desde la UI: arranca `explorador.worker.js`, muestra el progreso y el resultado, y reproduce un camino en Paso a paso |
+| `explorador.js` | Exploración exhaustiva de entrelazados (DPOR + sleep sets, con caché de estados) |
+| `explorador.worker.js` | Web Worker que corre `Explorador.explorar()` y reporta progreso |
+| `dependencias.js` | Registro de los accesos compartidos de cada paso, para el análisis de carreras del Explorador |
+| `huella.js` | Huella (hash) de un estado de la ejecución, para la caché del Explorador |
+| `compartir.js` | Links para compartir: guarda el código (comprimido si el navegador puede) en el hash de la URL y lo lee al abrirla |
+| `tour.js` / `tour.css` | Tour guiado genérico (los pasos de cada tour están en `script.js`) |
 | `ejemplo.js` | Ejemplos precargados por categoría |
 | `errores.js` | Clase ErrorSimulador para errores de parse y runtime |
