@@ -163,6 +163,11 @@ export default class Hilo {
     return null;
   }
 
+  // Monitores cuyo lock tiene este hilo (los de los métodos en curso). Lo usa el Explorador.
+  monitoresTomados() {
+    return this._callStack.map(f => f.instanciaMonitor).filter(m => m && m.lock === this);
+  }
+
   // Bloquea el thread esperando el lock del monitor
   bloquearEnMonitor() {
     this.preparado = false;

@@ -148,6 +148,21 @@ export class InstanciaMonitor {
     return false;
   }
 
+  // Para el Explorador: si intentarTomarLock(hilo) ahora solo lo dejaría
+  // esperando, el acceso que haría al tomar el lock cuando pueda; si no, null.
+  accesoAlTomar(hilo) {
+    if (this.lock === null || this.lock === hilo) return null;
+    return { base: this.idRecurso, sub: "lock", escritura: true };
+  }
+
+  // Para el Explorador: los recursos que solo se tocan con el lock tomado. Los
+  // atributos y las variables de condición solo se usan desde los métodos del
+  // monitor (no hay sintaxis para leerlos desde afuera), y el monitor mismo,
+  // fuera de los intentos de entrar, solo lo toca quien tiene el lock.
+  recursosProtegidos() {
+    return [this.idRecurso, this.memoriaInstancia.idRecurso, ...Object.values(this.variablesCondicion).map(vc => vc.idRecurso)];
+  }
+
   // Libera un nivel de re-entrada. Solo suelta el lock cuando profundidad llega a 0.
   liberarLock(hilo) {
     if (this.lock !== hilo) return; // seguridad

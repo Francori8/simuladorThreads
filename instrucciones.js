@@ -2,6 +2,7 @@ import { ErrorSimulador } from "./errores.js";
 import { Instancia } from "./clase.js";
 import { InstanciaMonitor } from "./monitor.js";
 import { Canal, Request } from "./canal.js";
+import { Semaphore } from "./semaforo.js";
 
 class Instruccion {
   constructor() {
@@ -13,6 +14,11 @@ class Instruccion {
   esFinDeBloque() { return false; }
   reiniciar() { this.resuelto = false; }
   esInstruccionConBloque() { return false; }
+
+  // Para el Explorador: si el próximo micro-paso de esta instrucción solo
+  // dejaría al hilo esperando un recurso ocupado, el acceso que haría al
+  // tomarlo cuando pueda (ver Semaphore.accesoAlTomar); si no, null.
+  recursoEsperado(hilo) { return null; }
 
   toString() {
     throw new Error("Debes implementar toString() en la subclase de Instruccion");
@@ -978,6 +984,12 @@ export class Acquire extends Instruccion {
     this.resuelto = true;
   }
 
+  recursoEsperado() {
+    if (this.resuelto || !this.semExpr.estaResuelto()) return null;
+    const sem = this.semExpr.resolverPuro();
+    return sem instanceof Semaphore ? sem.accesoAlTomar() : null;
+  }
+
   toString() { return `${this.semExpr}.acquire()`; }
 }
 
@@ -1036,6 +1048,12 @@ export class EntradaMonitor extends Instruccion {
     if (inst.intentarTomarLock(hilo)) this.resuelto = true;
   }
 
+  recursoEsperado(hilo) {
+    if (this.resuelto || !this.instanciaExpr.estaResuelto()) return null;
+    const inst = this.instanciaExpr.resolverPuro();
+    return inst instanceof InstanciaMonitor ? inst.accesoAlTomar(hilo) : null;
+  }
+
   toString() { return `[EntradaMonitor]`; }
 }
 
@@ -1079,6 +1097,12 @@ export class Wait extends Instruccion {
     this.profundidad = instMonitor.profundidad;
     instMonitor.soltar();
     this.condicionExpr.resolverPuro().encolar(hilo, this);
+  }
+
+  // Ya notificado, el próximo paso vuelve a intentar tomar el lock
+  recursoEsperado(hilo) {
+    if (this.resuelto || !this.notificada || !this.condicionExpr.estaResuelto()) return null;
+    return hilo.getMonitorActivo()?.accesoAlTomar(hilo) ?? null;
   }
 
   toString() { return `wait()`; }

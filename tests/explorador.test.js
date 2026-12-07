@@ -473,13 +473,11 @@ test("explorar() no reporta deadlocks falsos cuando el orden evita la espera cir
 });
 
 test("explorar() respeta maxCaminos y marca truncado", () => {
+  // 5 threads que imprimen: 120 órdenes posibles de la consola, cada uno un
+  // camino distinto (un mutex ya no sirve: las esperas no se exploran aparte)
   const codigo = `
-    global Int contador = 0
-    global Semaphore mutex = new Semaphore(1)
-    Thread(4){
-      mutex.acquire()
-      contador = contador + 1
-      mutex.release()
+    Thread(5){
+      print(getId())
     }
   `;
   const exp = new Explorador(codigo);
@@ -551,4 +549,343 @@ test("explorar() no ve salidas distintas si un solo thread imprime", () => {
   `);
   const r = exp.explorar();
   assert.deepEqual([...r.salidasConsola.keys()], ["hola\nchau"]);
+});
+
+// --- Esperas como threads deshabilitados, secciones críticas y caché de estados ---
+
+// Todos los entrelazados de micro-pasos, sin ninguna poda: el oráculo contra el
+// que se validó explorar(). Solo termina en programas muy chicos.
+function fuerzaBruta(codigo, limite = 10, tope = 60000) {
+  const ex = new Explorador(codigo, limite);
+  const valores = {}, salidas = new Set();
+  let caminos = 0, deadlock = false;
+  const pila = [[]];
+  while (pila.length && caminos < tope) {
+    const sec = pila.pop();
+    const r = ex.ejecutarSecuencia(sec, { detenerEnBifurcacion: true });
+    if (r.bifurcacion) {
+      for (const id of r.bifurcacion.idsPreparados) pila.push([...r.bifurcacion.secuencia, id]);
+      continue;
+    }
+    caminos++;
+    if (r.deadlock) { deadlock = true; continue; }
+    for (const l of r.valoresFinales) {
+      const i = l.indexOf(": ");
+      (valores[l.slice(0, i)] ??= new Set()).add(l.slice(i + 2));
+    }
+    salidas.add(r.salida);
+  }
+  return { completo: pila.length === 0, deadlock, valores, salidas };
+}
+
+// Lo que reporta explorar(), en la misma forma que fuerzaBruta
+function resultadoDe(r) {
+  return {
+    deadlock: r.deadlocks.length > 0,
+    valores: Object.fromEntries(Object.entries(r.valoresPorVariable).map(([k, m]) => [k, new Set(m.keys())])),
+    salidas: new Set(r.salidasConsola.keys()),
+  };
+}
+
+const ordenado = (conjuntos) => Object.fromEntries(Object.entries(conjuntos).map(([k, s]) => [k, [...s].sort()]));
+
+// Math.random con semilla: el primer intento en cada punto de elección es al
+// azar, y los errores de exploración aparecían solo con algunos órdenes
+function conSemilla(semilla, f) {
+  const original = Math.random;
+  let a = semilla;
+  Math.random = () => {
+    a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  try { return f(); } finally { Math.random = original; }
+}
+
+test("explorar() da lo mismo que la fuerza bruta en programas chicos con esperas", () => {
+  const programas = {
+    // B puede tomar el permiso antes que A aunque A haya llegado primero
+    semaforoDebil: `
+      global Semaphore s = new Semaphore(1)
+      global Int x = 0
+      Thread(1, 'A'){
+        s.acquire()
+        x = x + 1
+        s.release()
+      }
+      Thread(1, 'B'){
+        s.acquire()
+        x = x * 2
+        s.release()
+      }`,
+    // El padre corta al hijo listo, pero no al bloqueado: esperar sí importa ahí
+    hijoBloqueado: `
+      global Semaphore s = new Semaphore(0)
+      global Int x = 0
+      Thread(1, 'Padre'){
+        Thread(1, 'Hijo'){
+          s.acquire()
+          x = 1
+        }
+      }
+      Thread(1, 'L'){
+        s.release()
+      }`,
+    // Una global leída dentro de un método de monitor no la protege el lock
+    globalEnMonitor: `
+      monitor M {
+        local Int n = 0
+        function f() {
+          n = n + g
+        }
+      }
+      global M m = new M()
+      global Int g = 1
+      Thread(1, 'A'){
+        m.f()
+      }
+      Thread(1, 'B'){
+        g = 5
+      }`,
+    atomicConAcquire: `
+      global Semaphore s = new Semaphore(1)
+      global Int x = 0
+      atomic function inc() {
+        s.acquire()
+        x = x + 1
+        s.release()
+      }
+      Thread(1, 'A'){
+        inc()
+      }
+      Thread(1, 'B'){
+        s.acquire()
+        x = x * 3
+        s.release()
+      }`,
+  };
+  for (const [nombre, codigo] of Object.entries(programas)) {
+    const esperado = fuerzaBruta(codigo, 3);
+    assert.ok(esperado.completo, `la fuerza bruta tiene que terminar en ${nombre}`);
+    const r = new Explorador(codigo, 3).explorar();
+    assert.equal(r.truncado, false, nombre);
+    const obtenido = resultadoDe(r);
+    assert.equal(obtenido.deadlock, esperado.deadlock, `${nombre}: deadlock`);
+    assert.deepEqual(ordenado(obtenido.valores), ordenado(esperado.valores), `${nombre}: valores finales`);
+    assert.deepEqual([...obtenido.salidas].sort(), [...esperado.salidas].sort(), `${nombre}: salidas`);
+  }
+});
+
+test("explorar(): semáforo fuerte con varios esperando, la cola decide el orden", () => {
+  const r = new Explorador(`
+    global Semaphore s = new Semaphore(0, true)
+    Thread(3){
+      s.acquire()
+      print(getId())
+    }
+    Thread(1, 'L'){
+      s.release()
+      s.release()
+      s.release()
+    }
+  `, 3).explorar();
+  assert.equal(r.truncado, false);
+  // Cualquier orden de llegada a la cola, y se despiertan en ese orden
+  assert.deepEqual([...r.salidasConsola.keys()].sort(), ["0\n1\n2", "0\n2\n1", "1\n0\n2", "1\n2\n0", "2\n0\n1", "2\n1\n0"]);
+});
+
+test("explorar(): hijos que esperan el lock de un monitor mientras su padre termina", () => {
+  // Valores del oráculo exhaustivo. Si el padre termina con un hijo listo lo
+  // corta; si un hijo cortado tenía el lock, el otro queda esperándolo para
+  // siempre. (Cada uno con su método: padre e hijos comparten los objetos de
+  // instrucción de los métodos, y dos llamadas simultáneas al mismo se pisan.)
+  const r = new Explorador(`
+    monitor M {
+      local Int n = 0
+      function inc() {
+        n = n + 1
+      }
+      function incA() {
+        n = n + 10
+      }
+      function incB() {
+        n = n + 100
+      }
+    }
+    global M m = new M()
+    Thread(1, 'Padre'){
+      Thread(1, 'A'){
+        m.incA()
+      }
+      Thread(1, 'B'){
+        m.incB()
+      }
+      m.inc()
+    }
+  `, 3).explorar();
+  assert.equal(r.truncado, false);
+  assert.ok(r.deadlocks.length > 0);
+  assert.deepEqual(valoresDe(r, "m"), ["M(n: 1)", "M(n: 101)", "M(n: 11)", "M(n: 111)"]);
+});
+
+test("explorar(): un print dentro de un método de monitor se ve en los dos órdenes", () => {
+  // La sección crítica no es un solo paso: el print no lo protege el lock
+  const r = new Explorador(`
+    monitor M {
+      local Int n = 0
+      function f(Int v) {
+        n = n + v
+        print(n)
+      }
+    }
+    global M m = new M()
+    Thread(1, 'A'){
+      m.f(1)
+    }
+    Thread(1, 'B'){
+      m.f(10)
+    }
+  `).explorar();
+  assert.deepEqual([...r.salidasConsola.keys()].sort(), ["1\n11", "10\n11"]);
+});
+
+test("explorar() encuentra el deadlock de dos monitores tomados en orden cruzado", () => {
+  const r = new Explorador(`
+    monitor M {
+      local Int n = 0
+      function f() {
+        k.g()
+      }
+      function g() {
+        n = n + 1
+      }
+    }
+    monitor N {
+      local Int n = 0
+      function f() {
+        m.g()
+      }
+      function g() {
+        n = n + 1
+      }
+    }
+    global M m = new M()
+    global N k = new N()
+    Thread(1, 'A'){
+      m.f()
+    }
+    Thread(1, 'B'){
+      k.f()
+    }
+  `).explorar();
+  assert.equal(r.truncado, false);
+  assert.ok(r.deadlocks.length > 0);
+  assert.deepEqual(valoresDe(r, "m"), ["M(n: 1)"]);
+});
+
+test("explorar() encuentra el notify que se pierde con dos esperando", () => {
+  const r = new Explorador(`
+    monitor M {
+      local Int n = 0
+      function esperar() {
+        while (n == 0) {
+          wait()
+        }
+        n = n - 1
+      }
+      function avisar() {
+        n = n + 1
+        notify()
+      }
+    }
+    global M m = new M()
+    Thread(2){
+      m.esperar()
+    }
+    Thread(1, 'A'){
+      m.avisar()
+    }
+  `, 3).explorar();
+  assert.equal(r.truncado, false);
+  assert.ok(r.deadlocks.length > 0, "uno de los dos que esperan nunca recibe su notify");
+});
+
+test("explorar() no pierde un orden cuando el thread que hay que adelantar duerme (sleep set)", () => {
+  // Para A·B·C, el acquire de b de C tiene que ir después del de B. Invertir
+  // esa carrera agregando a B en el estado anterior no alcanza: ahí su próximo
+  // paso es tomar a, y B dormía. Hay que adelantar a A, que lleva a B hasta
+  // ese acquire (source-DPOR). Antes, con algunos órdenes al azar, faltaba A·B·C.
+  const codigo = `
+    global Semaphore a = new Semaphore(1)
+    global Semaphore b = new Semaphore(1)
+    Thread(1, 'A'){
+      a.acquire()
+      print('A')
+      a.release()
+    }
+    Thread(1, 'B'){
+      a.acquire()
+      b.acquire()
+      print('B')
+      b.release()
+      a.release()
+    }
+    Thread(1, 'C'){
+      b.acquire()
+      print('C')
+      b.release()
+    }
+  `;
+  for (let semilla = 1; semilla <= 40; semilla++) {
+    const r = conSemilla(semilla, () => new Explorador(codigo).explorar());
+    assert.equal(r.salidasConsola.size, 6, `semilla ${semilla}: tienen que aparecer los 6 órdenes`);
+  }
+});
+
+test("explorar() con caché ve todas las salidas aunque corte en estados ya explorados", () => {
+  // Ejemplo c1 del catálogo. Con estas semillas, la rama nueva de cada
+  // ejecución no entraba en el resumen de los estados de arriba, y al cortar
+  // en ellos se perdían carreras: faltaban salidas.
+  const codigo = ejemplos.flatMap(c => c.ejemplos).find(e => e.id === "c1").texto;
+  for (const semilla of [4, 11, 12, 21]) {
+    const r = conSemilla(semilla, () => new Explorador(codigo).explorar());
+    assert.equal(r.truncado, false);
+    assert.equal(r.salidasConsola.size, 121, `semilla ${semilla}`);
+  }
+});
+
+test("explorar() completa Split mutex (s1): A y B se alternan siempre", () => {
+  // Antes cortaba en 100.000 caminos: esperar el turno o llegar cuando ya
+  // estaba libre eran órdenes distintos, ~2^20 con 10 vueltas por thread.
+  const r = new Explorador(ejemplos.flatMap(c => c.ejemplos).find(e => e.id === "s1").texto).explorar();
+  assert.equal(r.truncado, false);
+  assert.equal(r.deadlocks.length, 0);
+  assert.deepEqual([...r.salidasConsola.keys()], [Array(10).fill("A\nB").join("\n")]);
+});
+
+// Lectores-Escritores (m3 y m4): cada escritor escribe una vez su id (3 y 4),
+// así que dato pasa por 0, 3, 4 o por 0, 4, 3, y lo que imprimen los tres
+// lectores es una secuencia que avanza por alguno de esos dos órdenes.
+const SALIDAS_LECTORES_ESCRITORES = [
+  "0\n0\n0", "0\n0\n3", "0\n0\n4", "0\n3\n3", "0\n3\n4", "0\n4\n3", "0\n4\n4",
+  "3\n3\n3", "3\n3\n4", "3\n4\n4", "4\n3\n3", "4\n4\n3", "4\n4\n4",
+];
+
+test("explorar() completa Lectores-Escritores (m3)", () => {
+  // Antes cortaba en 100.000 caminos: cada par de llamadas al monitor era un
+  // orden más, aunque varios órdenes llegaran al mismo estado.
+  const r = new Explorador(ejemplos.flatMap(c => c.ejemplos).find(e => e.id === "m3").texto).explorar();
+  assert.equal(r.truncado, false);
+  assert.equal(r.deadlocks.length, 0);
+  assert.deepEqual(valoresDe(r, "db"), [3, 4].map(d => `Database(nLectores: 0, nEscritores: 0, dato: ${d})`));
+  assert.deepEqual([...r.salidasConsola.keys()].sort(), SALIDAS_LECTORES_ESCRITORES);
+});
+
+test("explorar() completa Lectores-Escritores con prioridad para escritores (m4)", () => {
+  const r = new Explorador(ejemplos.flatMap(c => c.ejemplos).find(e => e.id === "m4").texto).explorar();
+  assert.equal(r.truncado, false);
+  assert.equal(r.deadlocks.length, 0);
+  assert.deepEqual(valoresDe(r, "db"), [3, 4].map(d => `Database(nLectores: 0, nEscritores: 0, nEsperandoEscribir: 0, dato: ${d})`));
+  assert.deepEqual([...r.salidasConsola.keys()].sort(), SALIDAS_LECTORES_ESCRITORES);
 });

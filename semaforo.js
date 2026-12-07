@@ -33,6 +33,15 @@ export class Semaphore {
     return false;
   }
 
+  // Para el Explorador: si acquire() ahora solo dejaría al hilo esperando, el
+  // acceso que haría al tomar el permiso cuando pueda; si no, null. Solo en el
+  // débil: release despierta a todos, así que esperar o llegar después da lo
+  // mismo. En el fuerte, anotarse arma la cola, y el lugar en ella importa.
+  accesoAlTomar() {
+    if (this.fuerte || this.contador > 0) return null;
+    return { base: this.idRecurso, sub: "contador", escritura: true };
+  }
+
   // Libera un permiso. Fuerte: si hay threads esperando, se lo pasa directo al
   // que llegó primero (FIFO). Débil: suma el permiso y despierta a todos los
   // que esperaban para que compitan por él; lo toma el primero que corra y los

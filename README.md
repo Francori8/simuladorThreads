@@ -342,38 +342,70 @@ Si en el futuro la re-ejecución resulta demasiado lenta y hace falta clonado re
 
 1. Corre una ejecución completa y anota, por cada paso, qué thread corrió, qué recursos compartidos tocó (y si leyó o escribió) y a qué threads habilitó (despertó o creó).
 2. Busca **carreras**: pares de pasos de threads distintos que chocan y que nada más ordena. El orden lo da la relación *happens-before*, llevada con relojes vectoriales: orden dentro de un thread, choques anteriores, y quién despertó o creó a quién.
-3. Por cada carrera agenda, en el estado anterior al primer paso del par, probar primero al thread del segundo.
+3. Por cada carrera agenda, en el estado anterior al primer paso del par, un thread que lleve al segundo paso sin pasar por el primero: uno de los *iniciales* de los pasos que van entre los dos y conducen al segundo (source-DPOR, Abdulla, Aronis, Jonsson y Sagonas, POPL 2014). Agendar directamente al thread del segundo paso, como en el algoritmo original, no alcanza combinado con sleep sets: en ese estado su próximo paso puede ser otro, y si duerme ahí la rama se pierde.
 4. Vuelve a correr desde el estado más profundo con algo agendado, hasta agotar. Los sleep sets evitan recorrer dos veces el mismo orden por ramas distintas.
 
 Está probado que así se alcanzan todos los deadlocks y todos los estados finales, corriendo una ejecución por cada orden distinto de los pasos que chocan, no una por cada entrelazado.
 
 **Qué cuenta como acceso compartido** (`dependencias.js`, registrado por turno: un micro-paso, o una función `atomic` entera): variables globales, distinguiendo lectura y escritura (`l` choca con `l[i]`, pero `l[0]` no choca con `l[1]`); atributos de cualquier instancia, aunque cada thread la tenga en una variable local; campos de un `Request`; operaciones de semáforos, canales y monitores, incluidos `wait`/`notify` (cambian quién tiene el lock); la consola (el orden de los `print` de threads distintos cambia la salida); y la "vida" de un hilo hijo, que decide el final de su padre (lo corte o no). Los objetos se identifican por orden de creación (`idRecurso`), con la cuenta reiniciada en cada ejecución, para poder comparar pasos de ejecuciones distintas (lo necesitan los sleep sets).
 
-**Muestreo al azar como complemento**: si la exploración no termina en 500 ejecuciones, una de cada 10 se corre al azar de punta a punta. DPOR recorre primero las variantes del final de cada ejecución, y en un programa grande puede agotar `maxCaminos` sin probar órdenes distintos al principio. Las ejecuciones al azar son reales: lo que encuentran es válido, pero no forman parte de la garantía exhaustiva (que en ese caso ya no se cumplía).
+Encima de eso, cuatro reducciones que no cambian lo que se encuentra:
 
-**Verificación**: se comparó contra una exploración de fuerza bruta sin poda en los 16 programas donde la fuerza bruta termina (11 ejemplos del catálogo y 5 casos armados para tipos de acceso puntuales). Dio los mismos valores finales y los mismos deadlocks en todos; los casos armados quedaron como tests en `tests/explorador.test.js`. De los 44 ejemplos del catálogo que corren, 41 terminan la exploración completa, casi todos en milisegundos.
+**Esperar no es un paso.** Un thread cuyo próximo paso solo lo dejaría esperando un recurso ocupado —el permiso de un semáforo débil, el lock de un monitor, o el que recupera después de un `wait`— cuenta como deshabilitado, como en el modelo clásico de DPOR con locks: no se lo elige mientras haya otro habilitado, y si no queda ninguno corre y se bloquea. Que espere y lo despierten, o que llegue después y encuentre el recurso libre, termina en el mismo estado; tratarlos como órdenes distintos era lo que hacía explotar Split mutex (unos 2^20 caminos con 10 vueltas, todos con el mismo resultado). La carrera con quien le ocupó el recurso se sigue buscando: si hubiera llegado antes, lo tomaba él (Flanagan y Godefroid buscan carreras también para el próximo paso de los threads deshabilitados). Hay dos excepciones, donde esperar sí cambia algo: el semáforo fuerte, porque anotarse arma la cola FIFO y la posición en ella importa; y un hilo hijo cuyo padre sigue vivo, porque al terminar el padre corta a los hijos preparados pero no a los bloqueados. Las consultas que lo deciden son de solo lectura (`recursoEsperado` en `instrucciones.js`, `accesoAlTomar` en `semaforo.js` y `monitor.js`).
 
-**Resultados** (caminos corridos para una exploración completa):
+**Pasos agrupados.** Un thread sigue corriendo, sin punto de elección, mientras lo que hace no lo puede ver otro: micro-pasos sin accesos compartidos (variables locales, cuentas, llamadas) y accesos a lo que protege un lock que tiene (los atributos y las variables de condición del monitor en cuyo método está; no hay sintaxis para leerlos desde afuera). Es la reducción de Lipton (1975): tomar un lock se puede postergar, soltarlo se puede adelantar, y lo protegido no choca con nadie, así que una sección crítica entera es un solo paso. El paso termina cuando suelta el lock o hace algo no protegido (un `print`, una global). No se agrupan accesos protegidos mientras haya hijos cortables, por lo mismo que arriba.
 
-| Programa | Todos los órdenes | Poda anterior | DPOR + sleep sets |
-|---|---|---|---|
-| Race condition, 2 threads (`b2`) | 252 | 70 | 4 |
-| Race condition, 3 threads | 34.650 | 34.650 (11,7 s) | 36 (36 ms) |
-| Mutex, 2 threads (`s0`) | 758 | 84 | 4 |
-| Deadlock cruzado (`e4`) | 2.806 | 384 | 9 |
-| `repeat`/`for` con 2 threads (`c2`, `c3`) | más de 60.000 | no termina | 328 |
-| Filósofos, 5 threads (`a3`, `a4`) | — | no termina (ni con 100.000) | ~1.700, en menos de 1 s (cada filósofo imprime: más de 100 salidas de consola distintas) |
+**Secciones críticas completas.** Un paso que toma el lock de un monitor y lo vuelve a soltar empieza y termina con el lock libre: otro paso así sobre el mismo monitor da lo mismo antes o después, si no comparten atributos ni variables de condición. Sus accesos al monitor mismo cuentan como una lectura del monitor entero: no chocan entre sí, pero sí con quien toma el lock y lo retiene entre pasos (eso deshabilita a los demás) y con quien lo espera.
 
-**Huecos de la poda anterior** (encontrados al compararla con fuerza bruta, corregidos): no registraba que el final de un padre corta a sus hijos (perdía los caminos donde el hijo corre antes); registraba `l` y `l[i]` como recursos distintos; una lectura `l[i]` dejaba una copia local de la lista y las lecturas siguientes no se veían; de una función `atomic` solo quedaba registrado el último micro-paso; y las ramas hijas se armaban desalineadas cuando había pasos sin elección antes de la bifurcación.
+**Caché de estados.** Órdenes distintos de pasos que chocan pueden llegar al mismo estado: en Lectores-Escritores, dos lectores que entran al monitor en un orden u otro dejan `nLectores` en 2 igual, y todo lo que sigue es lo mismo. En cada punto de elección se calcula una huella del estado (`huella.js`: un hash de 128 bits de la memoria global, cada thread con sus instrucciones pendientes, variables y pila de llamadas, los semáforos, monitores y canales, y la consola), y si el estado ya se terminó de explorar la ejecución se corta ahí. Combinar caché con DPOR y sleep sets tiene dos trampas conocidas:
+- Las carreras entre pasos de antes del corte y pasos de después también agendan ramas (Yang, Chen, Gopalakrishnan y Kirby, SPIN 2008). Por eso cada estado guarda un resumen de los pasos que pasaron debajo de él —con qué threads y qué accesos de debajo los preceden en happens-before—, y al cortar se buscan las carreras contra ese resumen como si la ejecución hubiera seguido.
+- Un estado explorado con ciertos threads dormidos no cubre lo que empieza por ellos (Godefroid 1996): solo se corta si los que dormían entonces duermen también ahora.
+
+**Muestreo al azar como complemento**: si la exploración no termina en 20.000 ejecuciones, una de cada 10 se corre al azar de punta a punta. DPOR recorre primero las variantes del final de cada ejecución, y en un programa grande puede agotar `maxCaminos` sin probar órdenes distintos al principio. Las ejecuciones al azar son reales: lo que encuentran es válido, pero no forman parte de la garantía exhaustiva (que en ese caso ya no se cumplía). El umbral es alto porque con la caché hay programas que terminan después de miles de ejecuciones; antes de la caché era 500.
+
+**Verificación**. Contra tres referencias:
+- La fuerza bruta sin poda (todos los entrelazados de micro-pasos, sin caché), en todo programa donde termina: 7 casos armados y 69 programas chicos generados al azar dieron exactamente los mismos deadlocks, valores finales y salidas de consola.
+- Un segundo oráculo para programas medianos, donde la fuerza bruta no termina: también todos los entrelazados de micro-pasos, pero sin volver a recorrer un estado con la misma huella. No usa DPOR, ni pasos agrupados, ni esperas deshabilitadas, y su huella coincidió con la fuerza bruta en los 76 programas donde terminan los dos: 14 casos armados, 50 programas chicos y 59 más grandes generados al azar dieron exactamente lo mismo. En otros 22 ningún oráculo terminó; ahí todo lo que encontraron estaba también en el resultado de Verificar.
+- En el catálogo, donde ninguno de los dos oráculos termina: cada ejemplo, explorado con 5 órdenes al azar distintos, da exactamente los mismos deadlocks, valores finales y salidas, y contiene todo lo que encuentra la versión anterior.
+
+Los programas al azar mezclan semáforos débiles y fuertes, monitores con `wait`/`notify`/`notifyAll`, canales, `sleep`, hilos hijos que el padre corta, `print` y ciclos. Los casos armados más representativos quedaron como tests en `tests/explorador.test.js`, junto con la comparación contra la fuerza bruta en programas chicos. Los 44 ejemplos del catálogo que corren terminan la exploración completa.
+
+**Resultados** (ejecuciones que llegan al final, para una exploración completa; los tiempos son de Node en una PC de escritorio):
+
+| Programa | Todos los órdenes | Poda anterior | DPOR + sleep sets | Con esperas, pasos agrupados y caché |
+|---|---|---|---|---|
+| Race condition, 2 threads (`b2`) | 252 | 70 | 4 | 3 |
+| Race condition, 3 threads | 34.650 | 34.650 (11,7 s) | 36 (36 ms) | 23 (43 ms) |
+| Mutex, 2 threads (`s0`) | 758 | 84 | 4 | 2 |
+| Deadlock cruzado (`e4`) | 2.806 | 384 | 9 | 3 |
+| `repeat`/`for` con 2 threads (`c2`, `c3`) | más de 60.000 | no termina | 328 | ~75 |
+| Filósofos, 5 threads (`a3`, `a4`) | — | no termina (ni con 100.000) | ~1.700, en menos de 1 s, pero perdía salidas (ver abajo) | ~120, 0,3 s, siempre las 120 salidas |
+| Split mutex (`s1`) | — | — | no termina (100.000 en ~40 s) | **1** (10 ms) |
+| Lectores-Escritores (`m3`) | — | — | no termina (100.000 en ~70–80 s) | **~2.800** (17–20 s) |
+| Lectores-Escritores, prioridad escritores (`m4`) | — | — | no termina (100.000 en ~90 s) | **~2.000** (~12 s) |
+| Barrera (`m5`) | — | — | 7.689 (1,4–2,7 s) | 108 (0,1 s) |
+| Contador con semáforo (`cl2`) | — | — | 6.355 (1,2–1,5 s) | 10 (0,1 s) |
+| Threads dentro de proceso (`ch3`) | — | — | 86.700 (15–40 s) | 6.500 (4–6 s) |
+| Bakery (`a0`) | — | — | 3.764 (3,4–3,7 s) | 1.335 (3,6 s) |
+
+Ningún ejemplo del catálogo necesita más caminos que antes. Los muy chicos pueden tardar unas decenas de milisegundos más (la huella y los resúmenes tienen un costo fijo por ejecución), siempre debajo de medio segundo. En Lectores-Escritores la cuenta de caminos varía un poco entre corridas, por el orden al azar del primer intento; el resultado no.
+
+**Huecos encontrados al validar** (corregidos):
+- La regla de Flanagan y Godefroid con sleep sets perdía órdenes (paso 3 de arriba). En Filósofos (`a3` y `a4`), que se daban por explorados completos, según el orden al azar del primer intento aparecían entre 98 y 118 de las 120 salidas de consola posibles. El caso mínimo quedó como test: tres threads y dos semáforos, donde a veces faltaba el orden `A B C`.
+- De la poda anterior a DPOR: no registraba que el final de un padre corta a sus hijos (perdía los caminos donde el hijo corre antes); registraba `l` y `l[i]` como recursos distintos; una lectura `l[i]` dejaba una copia local de la lista y las lecturas siguientes no se veían; de una función `atomic` solo quedaba registrado el último micro-paso; y las ramas hijas se armaban desalineadas cuando había pasos sin elección antes de la bifurcación.
 
 **Limitaciones**:
-- Programas donde los threads se bloquean y se despiertan muchas veces no terminan en el tope (en el catálogo: Split mutex y las dos versiones de Lectores-Escritores). Que un thread espere y otro le pase el permiso, o que llegue después y lo tome libre, son órdenes distintos de pasos que chocan, aunque terminen en el mismo estado; con ciclos de 10 vueltas se multiplican. No se los trata como equivalentes porque en un semáforo fuerte la posición en la cola sí importa.
-- Contar la consola como recurso compartido tiene costo: un programa que imprime mucho desde varios threads explora un camino por cada orden posible de sus `print` (Barrera pasó de ~200 a ~7.700 caminos, unos 3 s). Es el precio de poder mostrar todas las salidas.
+- Los programas donde el orden de muchas secciones críticas cambia los valores intermedios siguen siendo los más caros: las dos versiones de Lectores-Escritores terminan, pero tardan entre 12 y 20 s en Node (20 a 30 s en Chrome) y corren unas 15.000 a 20.000 ejecuciones (la mayoría se corta enseguida en un estado ya visto). Verificar muestra el progreso mientras tanto.
+- La caché ocupa memoria: un resumen por estado explorado (en Lectores-Escritores, unos 60.000 estados).
+- Contar la consola como recurso compartido tiene costo: un programa que imprime mucho desde varios threads explora un camino por cada orden posible de sus `print`. Es el precio de poder mostrar todas las salidas.
+- Con hilos hijos que su padre todavía puede cortar, sus esperas se exploran como pasos y las secciones críticas no se agrupan: ahí la exploración es como antes.
+- Bug del simulador encontrado al validar, que Verificar no puede ver: un hilo hijo comparte con su padre (y con sus hermanos) los objetos de instrucción de las funciones y métodos (`Hilo._crearHijoConContexto`). Si dos de ellos están a la vez dentro del mismo método, uno marca como resueltas las instrucciones del otro y una llamada termina sin hacer nada. Es estado compartido que no pasa por la memoria, así que en esos programas Verificar puede no ver todos los resultados posibles. Arreglarlo cambia lo que dan Ejecutar y Paso a paso en esos programas, así que no se tocó acá; el caso mínimo es un padre y un hijo que llaman a la vez al mismo método de un monitor.
 - Programas muy largos pueden cortarse por `maxCaminos` o `maxProfundidad`; en ese caso Verificar lo avisa ("exploración parcial").
 
 #### Arquitectura propuesta
 
 - `explorador.js` (nuevo) — motor puro sin DOM, mismo espíritu que `simulador.js`. Expone `explorar({ maxCaminos, maxProfundidad })` → `{ caminosExplorados, truncado, deadlocks: [...], valoresFinales: {...} }`.
+- `huella.js` — la huella (hash) de un estado de la ejecución, para la caché de estados de `explorar()`.
 - `explorador.worker.js` (nuevo) — mismo patrón que `simulador.worker.js`, corre la exploración en background y reporta progreso.
 - UI (`script.js`, `index.html`): botón "Verificar". Resultado tipo "✅ 1.240 caminos, sin deadlock, `contador` siempre en 2" o "⚠️ `contador` varía: 1 (23%), 2 (77%)" o "❌ deadlock en 4/1.240 caminos" — con botón para cargar el camino específico (deadlock o valor particular) en el visor de traza / paso a paso existente.
 

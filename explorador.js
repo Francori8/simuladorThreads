@@ -2,10 +2,16 @@ import Memoria from "./memoria.js";
 import EstadoGlobal from "./estadoGlobal.js";
 import { parsear } from "./parser.js";
 import { chocan, reiniciarIdsRecurso } from "./dependencias.js";
+import { huella } from "./huella.js";
 
 // Muestreo al azar dentro de explorar(): desde cuántos caminos, y cada cuántos
-const MUESTREO_DESDE = 500;
+const MUESTREO_DESDE = 20000;
 const MUESTREO_CADA  = 10;
+
+// Estados guardados en la caché de explorar(), como mucho: pasado eso no se
+// guardan más (solo se pierde poda, nunca un resultado). Pone un techo a la
+// memoria en programas que no terminan; Lectores-Escritores usa unos 60.000.
+const MAX_EXPLORADOS = 300000;
 
 // Explorador: corre el mismo motor de ejecución que Simulador/pasoapaso, pero
 // en vez de dejar que el scheduler elija al azar, fuerza una secuencia de
@@ -89,20 +95,30 @@ export default class Explorador {
     };
   }
 
-  // Corre una ejecución entera con las reglas deterministas: fuerza `prefijo`
-  // (un id de thread por cada next() del generador) y después le pide a
-  // `elegir(paso, habilitados, eventoAnterior)` qué thread corre; si devuelve
-  // undefined, la ejecución se corta ahí. Devuelve un evento por paso
-  // con quién corrió, qué recursos compartidos tocó (ver dependencias.js), qué
-  // threads estaban habilitados antes, y a cuáles habilitó (despertó o creó) o
-  // cortó (el padre que termina a sus hijos).
-  #correr(prefijo, elegir) {
+  // Corre una ejecución entera con las reglas deterministas. La ejecución
+  // avanza de a pasos (ver #sigueSolo): en cada uno corre un thread, que
+  // puede dar varios micro-pasos seguidos. Fuerza `prefijo` (un id de thread
+  // por paso) y después le pide a `elegir(paso, habilitados, eventoAnterior,
+  // sinEleccion, huellaActual)` qué thread corre; si devuelve undefined, la
+  // ejecución se corta ahí. `sinEleccion` es lo que corre si no hay ningún
+  // habilitado: un thread que solo va a esperar (ver #clasificar), o null (el
+  // scheduler solo despierta a los que dormían). `huellaActual()` da la
+  // huella del estado (ver huella.js). `conocidos`: los eventos de los primeros
+  // pasos, si ya se conocen de una ejecución anterior con el mismo principio
+  // (ver explorar): esos pasos se repiten sin volver a anotar nada, que es lo caro.
+  // Devuelve un evento por paso con quién corrió, cuántos micro-pasos dio,
+  // qué recursos compartidos tocó (ver dependencias.js), qué threads estaban
+  // habilitados antes, a cuáles habilitó (despertó, creó o les liberó lo que
+  // esperaban) o cortó (el padre que termina a sus hijos), y qué esperaba cada
+  // thread que quedó esperando un recurso ocupado.
+  #correr(prefijo, elegir, conocidos = []) {
     reiniciarIdsRecurso(); // mismos objetos, mismos ids en todas las ejecuciones con el mismo principio
     const mem = new Memoria();
     const consolaVirtual = { lines: [], log(msg) { this.lines.push(msg); } };
     const threads = parsear(this.codigo, mem, consolaVirtual, this.limiteRepeticiones);
     const estadoGlobal = new EstadoGlobal(threads);
     estadoGlobal.usarReglasDeterministas();
+    const huellaActual = () => huella(estadoGlobal.threads, mem, consolaVirtual.lines);
 
     const generador = estadoGlobal.resolverGen();
     const eventos = [];
@@ -110,18 +126,45 @@ export default class Explorador {
     let cortada = false;
     try {
       let result = generador.next();
+      let estado = null;
       while (!result.done) {
         const paso = eventos.length;
-        const habilitados = estadoGlobal.threadPreparados().map(th => th.id);
-        const elegido = paso < prefijo.length ? prefijo[paso] : elegir(paso, habilitados, eventos[paso - 1]);
+        const conocido = conocidos[paso];
+        if (conocido) {
+          for (let i = 0; i < conocido.pasos; i++) {
+            estadoGlobal.threadIdForzado = conocido.hilo;
+            result = generador.next();
+          }
+          eventos.push(conocido);
+          estado = null;
+          continue;
+        }
+        estado ??= Explorador.#clasificar(estadoGlobal);
+        const { habilitados, esperan } = estado;
+        const sinEleccion = esperan.keys().next().value ?? null;
+        const elegido = paso < prefijo.length ? prefijo[paso] : elegir(paso, habilitados, eventos[paso - 1], sinEleccion, huellaActual);
         if (elegido === undefined) {
           cortada = true;
           break;
         }
-        const antes = estadoGlobal.threads.map(th => ({ hilo: th, pasos: th.pasosEjecutados, preparado: th.estaPreparado() }));
-        estadoGlobal.threadIdForzado = elegido;
-        result = generador.next();
-        eventos.push(Explorador.#evento(estadoGlobal, antes, habilitados));
+        const evento = { hilo: null, pasos: 0, accesos: [], habilitados, habilito: [], corto: [], esperan };
+        let micro;
+        do {
+          const antes = estado;
+          const pasosAntes = estadoGlobal.threads.map(th => th.pasosEjecutados);
+          estadoGlobal.threadIdForzado = elegido;
+          result = generador.next();
+          estado = Explorador.#clasificar(estadoGlobal);
+          micro = Explorador.#microPaso(estadoGlobal, pasosAntes, antes, estado);
+          evento.hilo = micro.hilo;
+          evento.pasos++;
+          evento.accesos.push(...micro.accesos);
+          evento.habilito.push(...micro.habilito);
+          evento.corto.push(...micro.corto);
+        } while (!result.done && Explorador.#sigueSolo(estadoGlobal, micro, estado));
+        evento.esperan = estado.esperan;
+        if (evento.hilo !== null) evento.accesos = Explorador.#seccionesCompletas(evento.accesos, estadoGlobal.threads[evento.hilo]);
+        eventos.push(evento);
       }
     } catch (e) {
       if (e?.esSimulador && /Deadlock/.test(e.message)) {
@@ -133,21 +176,98 @@ export default class Explorador {
     return { eventos, deadlock, cortada, valoresFinales: mem.mostrarMemoria(), salida: consolaVirtual.lines.join("\n") };
   }
 
-  static #evento(estadoGlobal, antes, habilitados) {
+  // Los threads preparados se separan en habilitados y los que esperan: un
+  // thread cuyo próximo paso solo lo dejaría esperando un recurso ocupado (el
+  // permiso de un semáforo débil, el lock de un monitor) no cambia nada que
+  // vean los demás. Que espere y lo despierten, o que llegue después y lo
+  // encuentre libre, termina igual; así que para DPOR un thread así está
+  // deshabilitado, como en el modelo clásico de locks, y corre (se bloquea)
+  // recién cuando no queda ningún habilitado. Si no, cada espera sería un
+  // orden más de pasos que chocan (multiplicaba los caminos en Split mutex y
+  // Lectores-Escritores). `esperan`: id -> el acceso que haría al tomar el
+  // recurso, para buscar carreras con quien se lo ocupó (ver #agendarCarreras).
+  //
+  // No vale para un hijo que su padre todavía puede cortar: al terminar, el
+  // padre corta a los hijos preparados pero no a los bloqueados, así que ahí
+  // esperar o no sí cambia el final.
+  static #clasificar(estadoGlobal) {
+    const habilitados = [];
+    const esperan = new Map();
+    for (const th of estadoGlobal.threadPreparados()) {
+      const acceso = Explorador.#cortable(th) ? null : th.proximaInstruccion?.recursoEsperado?.(th);
+      if (acceso) esperan.set(th.id, acceso);
+      else habilitados.push(th.id);
+    }
+    return { habilitados, esperan };
+  }
+
+  // Un hijo cuyo padre todavía no terminó (cuando termine, si el hijo está preparado lo corta)
+  static #cortable(hilo) {
+    const vivo = (th) => th.estaPreparado() || th.estaBloqueado() || th.estaDurmiendo();
+    return Boolean(hilo.padre) && vivo(hilo) && vivo(hilo.padre);
+  }
+
+  static #microPaso(estadoGlobal, pasosAntes, antes, despues) {
     // En un turno corre un solo thread (o ninguno: el scheduler solo despierta a los que dormían)
-    const corrio = antes.find(a => a.hilo.pasosEjecutados !== a.pasos)?.hilo ?? null;
-    const otros = antes.filter(a => a.hilo !== corrio);
-    const nuevos = estadoGlobal.threads.slice(antes.length);
+    const corrio = estadoGlobal.threads.find((th, i) => th.pasosEjecutados !== pasosAntes[i]) ?? null;
+    const id = corrio?.id ?? null;
+    // Un thread que solo se anotó para esperar: para DPOR no es un paso (ver #clasificar)
+    const soloEspero = antes.esperan.has(id);
+    // Los que estaban preparados y ya no: los cortó su padre al terminar
+    const corto = [];
+    for (const h of [...antes.habilitados, ...antes.esperan.keys()]) {
+      if (h !== id && !estadoGlobal.threads[h].estaPreparado()) corto.push(h);
+    }
     return {
-      hilo: corrio?.id ?? null,
-      accesos: corrio ? corrio.dependencias.delTurno() : [],
-      habilitados,
-      habilito: [
-        ...otros.filter(a => !a.preparado && a.hilo.estaPreparado()).map(a => a.hilo.id),
-        ...nuevos.filter(th => th.estaPreparado()).map(th => th.id),
-      ],
-      corto: otros.filter(a => a.preparado && !a.hilo.estaPreparado()).map(a => a.hilo.id),
+      hilo: id,
+      soloEspero,
+      accesos: corrio && !soloEspero ? corrio.dependencias.delTurno() : [],
+      habilito: despues.habilitados.filter(h => h !== id && !antes.habilitados.includes(h)),
+      corto,
     };
+  }
+
+  // Un paso que toma el lock de un monitor y lo vuelve a soltar (una sección
+  // crítica entera, ver #sigueSolo) empieza y termina con el lock libre: otro
+  // paso así sobre el mismo monitor da el mismo resultado antes o después, si
+  // no chocan en los atributos o las variables de condición. Así que sus
+  // accesos al monitor mismo (el lock, la cola) cuentan como una lectura del
+  // monitor entero: no chocan entre sí, pero sí con todo lo que lo escribe —
+  // quien lo toma y lo retiene entre pasos (eso deshabilita a los demás) y lo
+  // que haría quien lo espera. Sin esto, cada par de llamadas al monitor es un
+  // orden más para explorar aunque no compartan nada.
+  static #seccionesCompletas(accesos, hilo) {
+    const tomados = new Set(hilo.monitoresTomados().map(m => m.idRecurso));
+    const completas = new Set(accesos.filter(a => a.sub === "lock" && a.escritura && !tomados.has(a.base)).map(a => a.base));
+    if (completas.size === 0) return accesos;
+    return [
+      ...accesos.filter(a => !completas.has(a.base)),
+      ...[...completas].map(base => ({ base, sub: undefined, escritura: false })),
+    ];
+  }
+
+  // Si el thread que acaba de dar `micro` sigue corriendo en el mismo paso,
+  // sin que haga falta probar a otro en el medio: cuando lo que hizo no lo
+  // puede ver ningún otro thread. Así los puntos de elección quedan solo
+  // donde el orden puede importar, y los estados a los que se llega por
+  // caminos distintos se parecen más (ver la caché en explorar).
+  //  - Un micro-paso sin accesos compartidos (variables locales, cuentas,
+  //    llamadas) no choca con nada: da igual cuándo pase.
+  //  - Los accesos a lo que protege un lock que el thread tiene (atributos y
+  //    variables de condición de un monitor en cuyo método está) tampoco:
+  //    nadie más puede tocarlos hasta que lo suelte. Es la reducción de
+  //    Lipton: toda la sección crítica puede correr de una vez. El paso
+  //    termina cuando lo suelta o hace algo no protegido (un print, una
+  //    global). Salvo que haya hijos cortables: si uno espera el lock, que
+  //    esté bloqueado o listo cuando su padre termina cambia el final.
+  // Y nunca sigue si habilitó o cortó a otro thread, o si ya no está habilitado.
+  static #sigueSolo(estadoGlobal, micro, estado) {
+    if (micro.hilo === null || micro.soloEspero || micro.habilito.length > 0 || micro.corto.length > 0) return false;
+    if (!estado.habilitados.includes(micro.hilo)) return false;
+    if (micro.accesos.length === 0) return true;
+    if (estadoGlobal.threads.some(th => Explorador.#cortable(th))) return false;
+    const protegidos = new Set(estadoGlobal.threads[micro.hilo].monitoresTomados().flatMap(m => m.recursosProtegidos()));
+    return micro.accesos.every(a => protegidos.has(a.base));
   }
 
   // Fisher-Yates — no muta el array de entrada.
@@ -172,6 +292,20 @@ export default class Explorador {
   // sí chocan (no una por cada entrelazado). Los sleep sets evitan correr dos
   // veces el mismo orden por ramas distintas.
   //
+  // Con caché de estados: órdenes distintos de pasos que chocan pueden llegar
+  // al mismo estado (dos lectores que entran a un monitor en un orden u otro
+  // dejan nLectores en 2 igual), y desde ahí todo lo que sigue es lo mismo.
+  // Cada estado con más de un thread habilitado se identifica por su huella
+  // (huella.js); cuando una ejecución llega a uno que ya se terminó de
+  // explorar, se corta ahí. Combinar caché con DPOR tiene una trampa conocida
+  // (Yang, Chen, Gopalakrishnan y Kirby, SPIN 2008): las carreras entre los
+  // pasos de antes del estado y los que siguen después también agendan
+  // ramas, y al cortar no se ven. Por eso cada estado guarda un resumen de
+  // los pasos que pasaron debajo (ver #resumir) y al cortar se buscan las
+  // carreras contra ese resumen. Y con los sleep sets (Godefroid): solo se
+  // corta si los threads que dormían cuando se exploró el estado duermen
+  // también ahora; si no, lo que no se probó entonces falta.
+  //
   // `maxCaminos`: tope de ejecuciones a correr. `maxProfundidad`: tope de
   // pasos con más de un thread habilitado por ejecución, para no colgarse en
   // programas con loops largos. Al cortar por cualquiera de los dos,
@@ -183,8 +317,8 @@ export default class Explorador {
   // para que la UI muestre progreso en exploraciones largas.
   //
   // Devuelve { caminosExplorados, truncado, deadlocks, valoresPorVariable } donde:
-  //   - caminosExplorados: ejecuciones que llegaron a un resultado (las que se
-  //     abandonan por redundantes no cuentan)
+  //   - caminosExplorados: ejecuciones que llegaron hasta el final (las que se
+  //     cortan por redundantes, o en un estado ya explorado, no cuentan)
   //   - deadlocks: [{ secuencia, mensaje }]; la secuencia tiene un id de thread
   //     por paso, para reproducirla en Paso a paso (pasoapaso.worker.js)
   //   - valoresPorVariable: { nombreVar: Map<valorString, cantidadDeCaminos> }
@@ -214,10 +348,12 @@ export default class Explorador {
 
     const registrar = (r) => {
       resultado.caminosExplorados++;
+      // Un id de thread por micro-paso, como lo reproduce ejecutarSecuencia
+      const secuencia = () => r.eventos.flatMap(e => Array(e.pasos).fill(e.hilo));
       if (r.cortada) {
         resultado.truncado = true;
       } else if (r.deadlock) {
-        resultado.deadlocks.push({ secuencia: r.eventos.map(e => e.hilo), mensaje: r.deadlock });
+        resultado.deadlocks.push({ secuencia: secuencia(), mensaje: r.deadlock });
       } else {
         for (const linea of r.valoresFinales) {
           const separador = linea.indexOf(": ");
@@ -231,20 +367,25 @@ export default class Explorador {
           mapa.set(valor, (mapa.get(valor) ?? 0) + 1);
           // El primer camino que terminó con este valor, para mostrarlo en Paso a paso
           if (!resultado.caminoPorValor[nombre].has(valor)) {
-            resultado.caminoPorValor[nombre].set(valor, r.eventos.map(e => e.hilo));
+            resultado.caminoPorValor[nombre].set(valor, secuencia());
           }
         }
         const salida = resultado.salidasConsola.get(r.salida);
         if (salida) salida.cantidad++;
-        else resultado.salidasConsola.set(r.salida, { cantidad: 1, secuencia: r.eventos.map(e => e.hilo) });
+        else resultado.salidasConsola.set(r.salida, { cantidad: 1, secuencia: secuencia() });
       }
     };
 
     // Un nodo por paso de la ejecución en curso (el estado antes de ese paso):
     // los threads habilitados ahí, cuál se eligió, cuáles hay que probar
     // (backtrack, lo llena el análisis de carreras), cuáles ya se probaron (con
-    // lo que tocó su paso) y cuáles duermen (sleep set).
+    // lo que tocó su paso) y cuáles duermen (sleep set). Los que tienen más de
+    // un habilitado guardan además su huella y el resumen de lo que pasa debajo.
     const nodos = [];
+    // Estados ya explorados: huella -> [{ dormidos, resumen }], uno por cada
+    // vez que se exploró con otros threads dormidos
+    const explorados = new Map();
+    const unicas = new Map(); // entradas de resumen distintas (ver entradaUnica)
     let prefijo = [];
     while (true) {
       if (corridas >= maxCaminos) {
@@ -261,12 +402,15 @@ export default class Explorador {
       // 7% de las ejecuciones al azar). Por eso, pasado un umbral, una de cada
       // MUESTREO_CADA ejecuciones es al azar de punta a punta. Son ejecuciones
       // reales: lo que encuentran es válido, aunque no forman parte de la
-      // garantía exhaustiva (que de todos modos ya no se iba a cumplir).
+      // garantía exhaustiva (que de todos modos ya no se iba a cumplir). El
+      // umbral es alto porque con la caché hay programas que terminan después
+      // de miles de ejecuciones (Lectores-Escritores, unas 20.000): ahí el
+      // muestreo solo sumaba tiempo.
       if (corridas > MUESTREO_DESDE && corridas % MUESTREO_CADA === 0) {
         let eleccionesAlAzar = 0;
-        registrar(this.#correr([], (_, habilitados) => {
+        registrar(this.#correr([], (_, habilitados, __, sinEleccion) => {
           if (habilitados.length > 1 && ++eleccionesAlAzar > maxProfundidad) return undefined;
-          return habilitados.length > 0 ? habilitados[Math.floor(Math.random() * habilitados.length)] : null;
+          return habilitados.length > 0 ? habilitados[Math.floor(Math.random() * habilitados.length)] : sinEleccion;
         }));
         avisarProgreso();
         continue;
@@ -274,7 +418,10 @@ export default class Explorador {
 
       let elecciones = nodos.slice(0, prefijo.length).filter(n => n.habilitados.length > 1).length;
       let redundante = false;
-      const r = this.#correr(prefijo, (paso, habilitados, anterior) => {
+      let yaExplorado = null; // el estado ya explorado donde se cortó la ejecución
+      // Los eventos del prefijo ya se conocen, salvo el último (la rama nueva)
+      const conocidos = nodos.slice(0, prefijo.length - 1).map(n => n.evento);
+      const r = this.#correr(prefijo, (paso, habilitados, anterior, sinEleccion, huellaActual) => {
         if (habilitados.length > 1 && ++elecciones > maxProfundidad) return undefined;
         const dormidos = paso === 0 ? new Map() : Explorador.#dormidosDespues(nodos[paso - 1], anterior);
         const despiertos = habilitados.filter(h => !dormidos.has(h));
@@ -283,24 +430,40 @@ export default class Explorador {
           redundante = true;
           return undefined;
         }
+        let huellaNodo = null;
+        if (habilitados.length > 1) {
+          huellaNodo = huellaActual();
+          yaExplorado = explorados.get(huellaNodo)?.find(v => [...v.dormidos].every(h => dormidos.has(h))) ?? null;
+          if (yaExplorado) return undefined;
+        }
         // Orden al azar del primer intento: no cambia qué se encuentra si la
         // exploración termina, pero reparte mejor la cobertura si se corta
         // por maxCaminos.
-        const elegido = despiertos.length > 0 ? Explorador.#barajar(despiertos)[0] : null;
-        nodos[paso] = { habilitados, elegido, dormidos, backtrack: new Set([elegido]), probados: new Map([[elegido, null]]) };
+        const elegido = despiertos.length > 0 ? Explorador.#barajar(despiertos)[0] : sinEleccion;
+        nodos[paso] = {
+          habilitados, elegido, dormidos,
+          backtrack: new Set([elegido]), probados: new Map([[elegido, null]]),
+          huella: huellaNodo, resumen: huellaNodo ? new Map() : null,
+        };
         return elegido;
-      });
-      if (!redundante) registrar(r);
+      }, conocidos);
+      if (!redundante && !yaExplorado) registrar(r);
       avisarProgreso();
 
       // Lo que tocó cada paso: lo usan los sleep sets de las ramas hermanas
-      r.eventos.forEach((e, paso) => nodos[paso].probados.set(nodos[paso].elegido, e.accesos));
-      Explorador.#agendarCarreras(r.eventos, nodos);
+      r.eventos.forEach((e, paso) => {
+        nodos[paso].evento = e;
+        nodos[paso].probados.set(nodos[paso].elegido, e.accesos);
+      });
+      Explorador.#agendarCarreras(r.eventos, nodos, yaExplorado?.resumen ?? [], prefijo.length - 1);
+      Explorador.#resumir(r.eventos, nodos, prefijo.length - 1, yaExplorado, unicas);
 
       // La próxima ejecución sale del nodo más profundo con algo agendado sin probar
       let k = nodos.length - 1;
       let siguiente;
       while (k >= 0 && (siguiente = Explorador.#pendiente(nodos[k])) === undefined) k--;
+      // Los de más abajo ya se terminaron de explorar: pasan a la caché
+      for (let i = nodos.length - 1; i > k; i--) Explorador.#guardar(nodos, i, r.eventos, explorados, unicas);
       if (k < 0) break;
       nodos[k].probados.set(siguiente, null);
       nodos[k].elegido = siguiente;
@@ -308,6 +471,66 @@ export default class Explorador {
       prefijo = nodos.map(n => n.elegido);
     }
     return resultado;
+  }
+
+  // El resumen de un estado: los pasos que corrieron debajo de él en alguna
+  // ejecución (y el próximo paso de los threads que quedaron esperando un
+  // recurso, que también puede estar en carrera: ver #agendarCarreras). Para
+  // cada uno, por thread y accesos, alcanza con saber qué pasa antes que él
+  // desde ese estado: qué threads (previos) y qué accesos (accesosPrevios) de
+  // los pasos de debajo que lo preceden en happens-before. Con eso, al cortar
+  // otra ejecución en ese estado, se ve qué pasos de antes del corte quedan en
+  // carrera con él, igual que si la ejecución hubiera seguido. Si un mismo paso
+  // aparece en varias ejecuciones con distintos antecedentes, se guarda cada
+  // variante (ver fusionar).
+  //
+  // Cada nodo junta lo que pasa debajo de él hasta el próximo nodo con resumen,
+  // y cuando ese se termina de explorar le pasa el suyo (ver #guardar).
+  // `desde`: los eventos anteriores ya se resumieron en ejecuciones anteriores.
+  static #resumir(eventos, nodos, desde, yaExplorado, unicas) {
+    // dueno[j]: el nodo con resumen más cercano en o antes de j
+    const dueno = [];
+    let ultimo = -1;
+    for (let j = 0; j <= eventos.length; j++) {
+      if (nodos[j]?.resumen) ultimo = j;
+      dueno[j] = ultimo;
+    }
+    const agregar = (posicion, entrada) => {
+      const d = dueno[posicion];
+      if (d >= 0) fusionar(nodos[d].resumen, antecedentes(entrada, eventos, d, posicion, unicas));
+    };
+    eventos.forEach((e, j) => {
+      if (j >= desde && e.hilo !== null && e.accesos.length > 0) agregar(j, nuevaEntrada(unicas, e.hilo, e.accesos));
+      // El próximo paso de los que esperan, donde #agendarCarreras lo compara
+      if (j + 1 >= desde) {
+        for (const [hilo, acceso] of e.esperan) {
+          if (Explorador.#empiezaAEsperarOChoca(eventos, j, hilo, acceso)) agregar(j + 1, nuevaEntrada(unicas, hilo, [acceso]));
+        }
+      }
+    });
+    // Si se cortó en un estado ya explorado, lo que pasa debajo de él también pasa debajo de estos nodos
+    if (yaExplorado) for (const entrada of yaExplorado.resumen) agregar(eventos.length, entrada);
+  }
+
+  // Un nodo terminado: guarda su resumen en la caché y se lo pasa al nodo con
+  // resumen de arriba, sumando los antecedentes que están entre los dos.
+  static #guardar(nodos, i, eventos, explorados, unicas) {
+    const nodo = nodos[i];
+    if (!nodo.resumen) return;
+    const resumen = [...nodo.resumen.values()].flat();
+    if (explorados.size < MAX_EXPLORADOS) {
+      if (!explorados.has(nodo.huella)) explorados.set(nodo.huella, []);
+      explorados.get(nodo.huella).push({ dormidos: new Set(nodo.dormidos.keys()), resumen });
+    }
+    let arriba = i - 1;
+    while (arriba >= 0 && !nodos[arriba].resumen) arriba--;
+    if (arriba < 0) return;
+    for (const entrada of resumen) fusionar(nodos[arriba].resumen, antecedentes(entrada, eventos, arriba, i, unicas));
+  }
+
+  static #empiezaAEsperarOChoca(eventos, j, hilo, acceso) {
+    const yaEsperaba = j > 0 && eventos[j - 1].esperan.has(hilo);
+    return !yaEsperaba || eventos[j].accesos.some(a => chocan(a, acceso));
   }
 
   static #pendiente(nodo) {
@@ -340,64 +563,156 @@ export default class Explorador {
   // Dos pasos están en carrera si son de threads distintos, chocan, y el
   // primero pasa antes que el segundo solo de forma directa: ningún otro paso
   // en el medio los ordena, y el primero no fue el que habilitó al segundo.
-  static #agendarCarreras(eventos, nodos) {
+  //
+  // `virtuales`: si la ejecución se cortó en un estado ya explorado, las
+  // entradas de su resumen (ver #resumir): pasos que vienen después del corte.
+  // Se buscan sus carreras con los de antes como si la ejecución hubiera
+  // seguido: lo que pasa antes que cada uno sale de sus antecedentes.
+  //
+  // Los eventos antes de `desde` ya se analizaron en una ejecución anterior
+  // con el mismo principio (sus carreras dependen solo de los anteriores, que
+  // son los mismos): de esos solo se reconstruye el registro de accesos.
+  static #agendarCarreras(eventos, nodos, virtuales, desde) {
     const relojes = [];                  // por paso: hilo -> último paso de ese hilo que pasa antes (o es) éste
     const ultimoDelHilo = [];            // hilo -> su último paso
     const habilitadoPor = new Map();     // hilo -> paso que lo habilitó después de su último paso
     const accesosPorRecurso = new Map(); // base -> Map(hilo -> sus últimos accesos, ver registrarAcceso)
 
-    eventos.forEach((e, j) => {
-      if (e.hilo === null) {
-        // El scheduler despertando a los que dormían: pasa después de todo lo anterior
-        relojes[j] = unirRelojes(ultimoDelHilo.filter(i => i !== undefined).map(i => relojes[i]));
-      } else {
-        const habilitador = habilitadoPor.get(e.hilo);
-        // El último paso de cada otro thread que choca con éste
-        const choques = new Map();
-        for (const acceso of e.accesos) {
-          for (const [hilo, registro] of accesosPorRecurso.get(acceso.base) ?? []) {
-            if (hilo === e.hilo) continue;
+    // En el estado anterior al paso i, agenda lo necesario para que el paso
+    // de `hilo` en la posición j (con reloj `reloj`) corra antes que i. Como
+    // en source-DPOR (Abdulla, Aronis, Jonsson y Sagonas, 2014): v son los
+    // pasos entre i y j que pasan antes que el de `hilo` pero no después de i,
+    // y alcanza con agendar uno de sus iniciales (un thread cuyo primer paso
+    // en v no depende de otro de v): empezando por él, se puede llegar al de
+    // `hilo` sin pasar por i. No alcanza con agendar a `hilo`: su próximo
+    // paso en ese estado puede no ser el que está en carrera, y si duerme
+    // ahí (sleep set) la rama se pierde.
+    // `deAbajo`: si el paso viene del resumen de un estado ya explorado (ver
+    // #resumir), parte de v puede estar debajo del corte; si la parte de
+    // arriba está vacía, los iniciales salen de ahí, y se agregan todos los
+    // threads que pueden serlo.
+    const agendarInverso = (i, hilo, reloj, j, deAbajo = null) => {
+      const nodo = nodos[i];
+      const deI = eventos[i].hilo;
+      const v = [];
+      const iniciales = new Set();
+      for (let x = i + 1; x < j && x < eventos.length; x++) {
+        const e = eventos[x];
+        if (e.hilo === null) continue;
+        if ((relojes[x][deI] ?? -1) >= i) continue; // pasa después de i
+        if ((reloj[e.hilo] ?? -1) < x) continue;    // no lleva al paso de `hilo`
+        if (!v.some(y => (relojes[x][eventos[y].hilo] ?? -1) >= y)) iniciales.add(e.hilo);
+        v.push(x);
+      }
+      if (v.length === 0) for (const h of deAbajo ?? [hilo]) iniciales.add(h);
+      const posibles = [...iniciales].filter(h => nodo.habilitados.includes(h));
+      if (posibles.length === 0) {
+        // Ninguno habilitado ahí: se prueban todos
+        nodo.habilitados.forEach(h => nodo.backtrack.add(h));
+      } else if (v.length === 0 && deAbajo) {
+        posibles.forEach(h => nodo.backtrack.add(h));
+      } else if (!posibles.some(h => nodo.backtrack.has(h))) {
+        nodo.backtrack.add(posibles.find(h => !nodo.dormidos.has(h)) ?? posibles[0]);
+      }
+    };
+
+    // Agenda las carreras de un paso de `hilo` con `accesos` que va en la
+    // posición j, después de todos los ya registrados, y devuelve su reloj.
+    const buscarCarreras = (hilo, accesos, j) => {
+      const habilitador = habilitadoPor.get(hilo);
+      // El último paso de cada otro thread que choca con éste
+      const choques = new Map();
+      for (const acceso of accesos) {
+        for (const [otro, registro] of accesosPorRecurso.get(acceso.base) ?? []) {
+          if (otro === hilo) continue;
+          const i = ultimoChoque(registro, acceso);
+          if (i > (choques.get(otro) ?? -1)) choques.set(otro, i);
+        }
+      }
+      const fuentes = [ultimoDelHilo[hilo], habilitador, ...choques.values()].filter(i => i !== undefined);
+      const reloj = unirRelojes(fuentes.map(i => relojes[i]));
+      reloj[hilo] = j;
+
+      for (const [otro, i] of choques) {
+        if (i === habilitador) continue; // este paso solo fue posible porque i habilitó a su thread
+        const ordenadosPorOtroLado = fuentes.some(f => f !== i && (relojes[f][otro] ?? -1) >= i);
+        if (!ordenadosPorOtroLado) agendarInverso(i, hilo, reloj, j);
+      }
+      return reloj;
+    };
+
+    const carrerasVirtuales = (entradas, fin) => {
+      for (const v of entradas) {
+        // Lo que pasa antes de v sin ser un choque directo: los pasos de los
+        // threads que corren antes que v debajo de ese estado (y quién los
+        // habilitó), y los últimos que chocan con lo que esos pasos tocan
+        const fuentes = [];
+        v.hilosAntes ??= [...v.previos, v.hilo];
+        v.listaPrevios ??= [...v.accesosPrevios.values()];
+        for (const hilo of v.hilosAntes) {
+          if (ultimoDelHilo[hilo] !== undefined) fuentes.push(ultimoDelHilo[hilo]);
+          if (habilitadoPor.has(hilo)) fuentes.push(habilitadoPor.get(hilo));
+        }
+        for (const acceso of v.listaPrevios) {
+          for (const [, registro] of accesosPorRecurso.get(acceso.base) ?? []) {
             const i = ultimoChoque(registro, acceso);
-            if (i > (choques.get(hilo) ?? -1)) choques.set(hilo, i);
+            if (i >= 0) fuentes.push(i);
           }
         }
-        const fuentes = [ultimoDelHilo[e.hilo], habilitador, ...choques.values()].filter(i => i !== undefined);
-        relojes[j] = unirRelojes(fuentes.map(i => relojes[i]));
-        relojes[j][e.hilo] = j;
-
-        for (const [hilo, i] of choques) {
-          if (i === habilitador) continue; // este paso solo fue posible porque i habilitó a su thread
-          const ordenadosPorOtroLado = fuentes.some(f => f !== i && (relojes[f][hilo] ?? -1) >= i);
-          if (!ordenadosPorOtroLado) Explorador.#agendarInverso(nodos[i], e.hilo, i, relojes[j]);
+        // El último paso de cada otro thread que choca con v. Los de los
+        // threads de previos ya pasan antes que v por sus pasos de debajo.
+        const choques = new Map();
+        for (const acceso of v.accesos) {
+          for (const [otro, registro] of accesosPorRecurso.get(acceso.base) ?? []) {
+            if (otro === v.hilo || v.previos.has(otro)) continue;
+            const i = ultimoChoque(registro, acceso);
+            if (i > (choques.get(otro) ?? -1)) choques.set(otro, i);
+          }
         }
+        const todas = [...fuentes, ...choques.values()];
+        const reloj = unirRelojes(todas.map(i => relojes[i]));
+        for (const hilo of v.previos) reloj[hilo] = fin; // corren después
+        // Si es el primer paso de su thread debajo de ese estado, quién lo habilitó
+        const habilitador = v.previos.has(v.hilo) ? undefined : habilitadoPor.get(v.hilo);
+        for (const [otro, i] of choques) {
+          if (i === habilitador) continue;
+          if (eventos[i].accesos.some(a => v.listaPrevios.some(b => chocan(a, b)))) continue; // pasa antes por un paso de debajo
+          const ordenadosPorOtroLado = todas.some(f => f !== i && (relojes[f][otro] ?? -1) >= i);
+          if (!ordenadosPorOtroLado) agendarInverso(i, v.hilo, reloj, fin, v.hilosAntes);
+        }
+      }
+    };
 
+    eventos.forEach((e, j) => {
+      const analizado = j < desde;
+      if (e.hilo === null) {
+        // El scheduler despertando a los que dormían: pasa después de todo lo anterior
+        relojes[j] = analizado ? nodos[j].reloj : unirRelojes(ultimoDelHilo.filter(i => i !== undefined).map(i => relojes[i]));
+      } else {
+        relojes[j] = analizado ? nodos[j].reloj : buscarCarreras(e.hilo, e.accesos, j);
         for (const acceso of e.accesos) registrarAcceso(accesosPorRecurso, acceso, e.hilo, j);
         ultimoDelHilo[e.hilo] = j;
         habilitadoPor.delete(e.hilo);
       }
       for (const hilo of e.habilito) habilitadoPor.set(hilo, j);
+      nodos[j].reloj = relojes[j];
+      if (analizado) return;
       // Cortar a un thread habilitado choca con el paso que ya no va a dar: probar dárselo antes
       for (const hilo of e.corto) nodos[j].backtrack.add(hilo);
+
+      // Un thread que espera un recurso ocupado está deshabilitado, pero su
+      // próximo paso (tomarlo) puede estar en carrera con quien se lo ocupó: si
+      // hubiera corrido antes, lo tomaba él. Flanagan y Godefroid buscan
+      // carreras también para el próximo paso de los threads deshabilitados.
+      // Solo hace falta cuando empieza a esperar o cuando este paso tocó el recurso.
+      for (const [hilo, acceso] of e.esperan) {
+        if (Explorador.#empiezaAEsperarOChoca(eventos, j, hilo, acceso)) buscarCarreras(hilo, [acceso], j + 1);
+      }
     });
+
+    carrerasVirtuales(virtuales, eventos.length);
   }
 
-  // En el estado anterior al paso i, agenda lo necesario para que `hilo` (el
-  // del paso en carrera con i) corra antes que i.
-  static #agendarInverso(nodo, hilo, i, relojDelOtro) {
-    if (nodo.habilitados.includes(hilo)) {
-      nodo.backtrack.add(hilo);
-      return;
-    }
-    // Ahí no estaba habilitado: alcanza con un thread que, después de i,
-    // corra algo que pase antes del paso en carrera (lleva a habilitarlo).
-    // Si no hay ninguno, se prueban todos.
-    const llevan = nodo.habilitados.filter(h => (relojDelOtro[h] ?? -1) > i);
-    if (llevan.length === 0) {
-      nodo.habilitados.forEach(h => nodo.backtrack.add(h));
-    } else if (!llevan.some(h => nodo.backtrack.has(h))) {
-      nodo.backtrack.add(llevan[0]);
-    }
-  }
 }
 
 // Unión de relojes vectoriales: para cada hilo, el paso más reciente.
@@ -441,4 +756,66 @@ function ultimoChoque(registro, acceso) {
     ultimo = Math.max(ultimo, ultimos.entero, deLaParte);
   }
   return ultimo;
+}
+
+// Una entrada del resumen de un estado (ver Explorador.#resumir): un paso de
+// `hilo` con `accesos`, y lo que pasa antes que él debajo del estado: qué
+// threads (previos) y qué accesos (accesosPrevios). Las entradas son únicas
+// (`unicas`: todo eso -> la entrada): hay muy pocas distintas y se repiten en
+// miles de estados (en Lectores-Escritores, unas 6.500 para más de un millón
+// de usos), así que se comparten, y lo que se calcula sobre una queda en ella.
+function entradaUnica(unicas, hilo, accesos, clave, previos, accesosPrevios) {
+  const completa = clave + "/" + [...previos].sort().join(",") + "/" + [...accesosPrevios.keys()].sort().join(",");
+  let entrada = unicas.get(completa);
+  if (!entrada) unicas.set(completa, entrada = { hilo, accesos, clave, previos, accesosPrevios, vistas: new Map() });
+  return entrada;
+}
+
+function nuevaEntrada(unicas, hilo, accesos) {
+  const clave = hilo + "/" + accesos.map(claveAcceso).sort().join(",");
+  return entradaUnica(unicas, hilo, accesos, clave, new Set(), new Map());
+}
+
+function claveAcceso(a) {
+  return `${a.base}|${a.sub ?? ""}|${a.escritura ? "e" : "l"}`;
+}
+
+// La entrada vista desde antes del evento e: si e pasa antes que ella —es un
+// paso de un thread que pasa antes, choca con algo que pasa antes, o habilitó
+// a un thread que pasa antes—, se le suman su thread y sus accesos. Los ticks
+// del scheduler no se miran: saber menos orden solo agrega carreras. Depende
+// solo de lo que hizo e (su firma), que se repite mucho entre ejecuciones.
+function vistaDesdeAntes(entrada, e, unicas) {
+  e.firma ??= `${e.hilo}:${e.accesos.map(claveAcceso).join(",")}:${e.habilito.join(",")}`;
+  let vista = entrada.vistas.get(e.firma);
+  if (vista) return vista;
+  const pasaAntes = (h) => h === entrada.hilo || entrada.previos.has(h);
+  const previos = [...entrada.accesosPrevios.values()];
+  const chocaConAlgo = (a) => entrada.accesos.some(b => chocan(a, b)) || previos.some(b => chocan(a, b));
+  if (e.hilo === null || (!pasaAntes(e.hilo) && !e.habilito.some(pasaAntes) && !e.accesos.some(chocaConAlgo))) {
+    vista = entrada;
+  } else {
+    const accesosPrevios = new Map(entrada.accesosPrevios);
+    for (const a of e.accesos) accesosPrevios.set(claveAcceso(a), a);
+    vista = entradaUnica(unicas, entrada.hilo, entrada.accesos, entrada.clave, new Set(entrada.previos).add(e.hilo), accesosPrevios);
+  }
+  entrada.vistas.set(e.firma, vista);
+  return vista;
+}
+
+// La entrada vista desde un estado anterior, `desde`: un evento a la vez,
+// desde `hasta` para atrás.
+function antecedentes(entrada, eventos, desde, hasta, unicas) {
+  for (let x = hasta - 1; x >= desde; x--) entrada = vistaDesdeAntes(entrada, eventos[x], unicas);
+  return entrada;
+}
+
+// Suma una entrada a un resumen (clave del paso -> sus variantes). Si el mismo
+// paso ya estaba con otros antecedentes, quedan las dos variantes: para
+// agendar la inversa de una carrera hacen falta los antecedentes exactos de
+// cada una (ver agendarInverso).
+function fusionar(resumen, entrada) {
+  const variantes = resumen.get(entrada.clave);
+  if (!variantes) resumen.set(entrada.clave, [entrada]);
+  else if (!variantes.includes(entrada)) variantes.push(entrada);
 }
