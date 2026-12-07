@@ -698,8 +698,8 @@ test("explorar(): semáforo fuerte con varios esperando, la cola decide el orden
 test("explorar(): hijos que esperan el lock de un monitor mientras su padre termina", () => {
   // Valores del oráculo exhaustivo. Si el padre termina con un hijo listo lo
   // corta; si un hijo cortado tenía el lock, el otro queda esperándolo para
-  // siempre. (Cada uno con su método: padre e hijos comparten los objetos de
-  // instrucción de los métodos, y dos llamadas simultáneas al mismo se pisan.)
+  // siempre. (Cada uno suma algo distinto, para ver en el valor final quién
+  // llegó a hacerlo.)
   const r = new Explorador(`
     monitor M {
       local Int n = 0
@@ -888,4 +888,31 @@ test("explorar() completa Lectores-Escritores con prioridad para escritores (m4)
   assert.equal(r.deadlocks.length, 0);
   assert.deepEqual(valoresDe(r, "db"), [3, 4].map(d => `Database(nLectores: 0, nEscritores: 0, nEsperandoEscribir: 0, dato: ${d})`));
   assert.deepEqual([...r.salidasConsola.keys()].sort(), SALIDAS_LECTORES_ESCRITORES);
+});
+
+test("explorar(): hijos y padre en el mismo método de un monitor no se pisan las instrucciones", () => {
+  // Antes compartían los objetos de instrucción del método: Verificar decía
+  // que n terminaba siempre en 1 o 2, nunca en 3 (el resultado correcto).
+  const r = new Explorador(`
+    monitor M {
+      local Int n = 0
+      function inc() {
+        n = n + 1
+      }
+    }
+    global M m = new M()
+    global Semaphore listo = new Semaphore(0)
+    Thread(1, 'Padre'){
+      Thread(2, 'Hijo'){
+        m.inc()
+        listo.release()
+      }
+      m.inc()
+      listo.acquire()
+      listo.acquire()
+    }
+  `).explorar();
+  assert.equal(r.truncado, false);
+  assert.equal(r.deadlocks.length, 0);
+  assert.deepEqual(valoresDe(r, "m"), ["M(n: 3)"]);
 });

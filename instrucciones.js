@@ -25,6 +25,35 @@ class Instruccion {
   }
 }
 
+// Las instrucciones de una función o método para una llamada: cada activación
+// trabaja con sus propias copias de las del parseo. Si dos llamadas usaran los
+// mismos objetos —una recursión, o un hilo hijo y su padre (o dos hermanos) en
+// el mismo método— una marcaría como resueltas las instrucciones de la otra, y
+// esa llamada terminaría sin hacer nada. Se copian las instrucciones y los
+// arrays que las contienen; lo demás (la consola, la tabla de funciones, las
+// fábricas de hilos hijos, los valores literales) se comparte.
+export function copiarInstrucciones(plantillas) {
+  const copias = new Map();
+  const copiar = (v) => {
+    if (v === null || typeof v !== "object") return v;
+    if (copias.has(v)) return copias.get(v); // referencias cruzadas: un ciclo y su FinDeVuelta
+    if (Array.isArray(v)) {
+      const copia = [];
+      copias.set(v, copia);
+      for (const x of v) copia.push(copiar(x));
+      return copia;
+    }
+    if (!(v instanceof Instruccion)) return v;
+    const copia = Object.create(Object.getPrototypeOf(v));
+    copias.set(v, copia);
+    for (const clave of Object.keys(v)) copia[clave] = copiar(v[clave]);
+    return copia;
+  };
+  const copiasDeLaLlamada = plantillas.map(copiar);
+  copiasDeLaLlamada.forEach(i => i.reiniciar());
+  return copiasDeLaLlamada;
+}
+
 // Base para todas las operaciones binarias (aritméticas y lógicas)
 class OperacionBinaria extends Instruccion {
   constructor(izq, der) {

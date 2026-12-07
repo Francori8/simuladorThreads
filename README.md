@@ -59,6 +59,7 @@ function Int nombreFuncion(Int param1, Int param2) {
 - Los parámetros pueden llevar tipo o no
 - El interleaving puede ocurrir entre instrucciones de la función
 - Una función se puede llamar desde más arriba de donde está declarada; llamar a una que no existe es un error de sintaxis
+- Puede ser recursiva: cada llamada tiene sus propias variables locales y sus propias instrucciones en curso
 
 ## Semáforos
 
@@ -126,8 +127,8 @@ Los atributos pertenecen a la **instancia**, no a la clase. Si dos threads refer
 #### Arquitectura de clases
 
 - `clase.js` — `Clase` (definición: atributos default, métodos, constructor) e `Instancia` (memoria propia de atributos + referencia al nombre de clase)
-- Cada hilo re-parsea sus propias instrucciones de métodos para evitar estado compartido entre hilos (`resueldo`, `resultado`)
-- El lookup de métodos va: `hilo.clases[instancia.nombreClase].getMetodo(nombre)` — así cada hilo usa sus propias instrucciones frescas pero la instancia (y sus atributos) es compartida correctamente
+- Las instrucciones de un método (o de una función) que salen del parseo son una plantilla: cada llamada ejecuta su propia copia (`copiarInstrucciones` en `instrucciones.js`), así dos llamadas al mismo método —de threads distintos, de un hilo hijo y su padre, o una recursión— no comparten estado (`resuelto`, `resultado`)
+- El lookup de métodos va: `hilo.clases[instancia.nombreClase].getMetodo(nombre)` — la instancia (y sus atributos) es la misma para todos, compartida correctamente
 
 ---
 
@@ -399,7 +400,6 @@ Ningún ejemplo del catálogo necesita más caminos que antes. Los muy chicos pu
 - La caché ocupa memoria: un resumen por estado explorado (en Lectores-Escritores, unos 60.000 estados).
 - Contar la consola como recurso compartido tiene costo: un programa que imprime mucho desde varios threads explora un camino por cada orden posible de sus `print`. Es el precio de poder mostrar todas las salidas.
 - Con hilos hijos que su padre todavía puede cortar, sus esperas se exploran como pasos y las secciones críticas no se agrupan: ahí la exploración es como antes.
-- Bug del simulador encontrado al validar, que Verificar no puede ver: un hilo hijo comparte con su padre (y con sus hermanos) los objetos de instrucción de las funciones y métodos (`Hilo._crearHijoConContexto`). Si dos de ellos están a la vez dentro del mismo método, uno marca como resueltas las instrucciones del otro y una llamada termina sin hacer nada. Es estado compartido que no pasa por la memoria, así que en esos programas Verificar puede no ver todos los resultados posibles. Arreglarlo cambia lo que dan Ejecutar y Paso a paso en esos programas, así que no se tocó acá; el caso mínimo es un padre y un hijo que llaman a la vez al mismo método de un monitor.
 - Programas muy largos pueden cortarse por `maxCaminos` o `maxProfundidad`; en ese caso Verificar lo avisa ("exploración parcial").
 
 #### Arquitectura propuesta

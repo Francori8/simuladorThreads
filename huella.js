@@ -16,10 +16,9 @@ const IGNORADOS = new Set([
   "pasosEjecutados", // contador del Explorador
   "estadoGlobal",    // el scheduler: sus threads se recorren desde la raíz, y la traza no influye
   "consola",         // la consola de un print: se recorre desde la raíz
-  // Las definiciones de funciones, clases y monitores: cada llamada reinicia
-  // sus instrucciones antes de usarlas (Hilo.llamarFuncion y compañía), así
-  // que lo que les quedó de la llamada anterior no influye. Las de la llamada
-  // en curso se recorren desde la pila del thread.
+  // Las definiciones de funciones, clases y monitores: no se ejecutan nunca,
+  // cada llamada trabaja con una copia (copiarInstrucciones). Las de las
+  // llamadas en curso se recorren desde la pila del thread.
   "funciones", "clases", "monitores",
 ]);
 // Los ids de recurso (dependencias.js) sí entran: el Explorador compara los

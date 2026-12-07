@@ -893,3 +893,70 @@ test("paréntesis sin cerrar en un if produce un error de parse", () => {
     }
   );
 });
+
+// Cada llamada a una función o método trabaja con sus propias instrucciones.
+// Antes eran las mismas para todas las llamadas de un thread (y de sus hijos):
+// la llamada interna de una recursión, o la de un hijo en el mismo método que
+// su padre, marcaba como resueltas las de la otra, que terminaba sin hacer nada.
+
+test("una función recursiva hace todas sus llamadas", () => {
+  const { sim } = correr(`
+    global Int r = 0
+    function f(Int n) {
+      if (n > 0) {
+        f(n - 1)
+      }
+      r = r + 1
+    }
+    Thread(1){
+      f(3)
+    }
+  `);
+  assert.equal(sim.mem.verValor("r"), 4);
+});
+
+test("un método recursivo hace todas sus llamadas", () => {
+  const { sim } = correr(`
+    class C {
+      local Int r = 0
+      function f(Int n) {
+        if (n > 0) {
+          this.f(n - 1)
+        }
+        r = r + 1
+      }
+    }
+    global C c = new C()
+    Thread(1){
+      c.f(3)
+    }
+  `);
+  assert.equal(sim.mem.verValor("c").toString(), "C(r: 4)");
+});
+
+test("un hilo hijo y su padre pueden estar a la vez en el mismo método de un monitor", () => {
+  // El padre espera al hijo: los dos incrementos tienen que quedar siempre
+  const codigo = `
+    monitor M {
+      local Int n = 0
+      function inc() {
+        n = n + 1
+      }
+    }
+    global M m = new M()
+    global Semaphore listo = new Semaphore(0)
+    Thread(1, 'Padre'){
+      Thread(2, 'Hijo'){
+        m.inc()
+        listo.release()
+      }
+      m.inc()
+      listo.acquire()
+      listo.acquire()
+    }
+  `;
+  for (let i = 0; i < 40; i++) {
+    const { sim } = correr(codigo, { probabilidad: 0.5 });
+    assert.equal(sim.mem.verValor("m").toString(), "M(n: 3)");
+  }
+});

@@ -1,4 +1,4 @@
-import { EntradaMonitor } from "./instrucciones.js";
+import { EntradaMonitor, copiarInstrucciones } from "./instrucciones.js";
 import Memoria from "./memoria.js";
 import { Semaphore } from "./semaforo.js";
 import { ErrorSimulador } from "./errores.js";
@@ -38,7 +38,8 @@ export default class Hilo {
   // Crea un hilo hijo que hereda el contexto del proceso padre:
   // - memoriaLocal del padre como memoriaCompartida del hijo (herencia de contexto)
   // - memoriaCompartida global sigue siendo la misma
-  // - funciones, clases y monitores se comparten por referencia
+  // - funciones, clases y monitores se comparten por referencia: son solo las
+  //   definiciones, cada llamada trabaja con su propia copia (copiarInstrucciones)
   _crearHijoConContexto(id, nombre, instrucciones, indice = null) {
     const hijo = new Hilo(
       id,
@@ -374,10 +375,8 @@ export default class Hilo {
     const nuevoFrame = new Memoria();
     params.forEach((p, i) => nuevoFrame.agregarVariable(p, valores[i] ?? null));
 
-    // Reiniciar instrucciones antes de ejecutar — el mismo hilo puede llamar
-    // la función varias veces y las instrucciones quedan resuelto=true de la vez anterior
-    instruccionesTemplate.forEach(i => i.reiniciar());
-    const cuerpo = [...instruccionesTemplate];
+    // Una copia de las instrucciones para esta llamada (ver copiarInstrucciones)
+    const cuerpo = copiarInstrucciones(instruccionesTemplate);
 
     if (cuerpo.length === 0) {
       instruccionLlamada.resolve(null);
@@ -402,9 +401,7 @@ export default class Hilo {
     const nuevoFrame = new Memoria();
     params.forEach((p, i) => nuevoFrame.agregarVariable(p, valores[i] ?? null));
 
-    // Reiniciar instrucciones antes de ejecutar
-    instruccionesTemplate.forEach(i => i.reiniciar());
-    const cuerpo = [...instruccionesTemplate];
+    const cuerpo = copiarInstrucciones(instruccionesTemplate);
 
     if (cuerpo.length === 0) {
       instruccionLlamada.resolve(null);
@@ -432,12 +429,10 @@ export default class Hilo {
     const nuevoFrame = new Memoria();
     params.forEach((p, i) => nuevoFrame.agregarVariable(p, valores[i] ?? null));
 
-    instruccionesTemplate.forEach(i => i.reiniciar());
-
     // EntradaMonitor toma el lock (o bloquea si está ocupado).
     // El lock se libera siempre en retornarFuncion() al detectar frame.instanciaMonitor.
     const entrada = new EntradaMonitor(new _LiteralInstancia(instanciaMonitor));
-    const cuerpo  = [entrada, ...instruccionesTemplate];
+    const cuerpo  = [entrada, ...copiarInstrucciones(instruccionesTemplate)];
 
     this.bloque             = cuerpo;
     this.proximaInstruccion = this.bloque.shift();
