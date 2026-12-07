@@ -166,3 +166,27 @@ test("Paso a paso reproduce el camino que deja cada salida de consola encontrada
     assert.equal(consola.join("\n"), salida);
   }
 });
+
+test("Paso a paso: imprimir un monitor con su lock tomado no rompe los mensajes a la UI", () => {
+  // La consola guardaba el objeto, y con el lock tomado llegaba hasta el
+  // thread y sus funciones: postMessage tiraba DataCloneError en el navegador.
+  // Acá se comprueba con structuredClone, que es lo que hace postMessage.
+  mensajes.length = 0;
+  enviar({ cmd: "iniciar", codigo: `
+    monitor M {
+      local Int n = 0
+      function f() {
+        n = n + 1
+        print(this)
+        n = n + 1
+      }
+    }
+    global M m = new M()
+    Thread(1){
+      m.f()
+    }
+  `, limiteRepeticiones: 10, probabilidad: 0 });
+  avanzarHastaElFinal();
+  for (const m of mensajes) assert.doesNotThrow(() => structuredClone(m));
+  assert.deepEqual(pantalla().consola, ["M(n: 1)"]);
+});

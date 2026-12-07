@@ -25,6 +25,32 @@ class Instruccion {
   }
 }
 
+// Para el Explorador: pasar un objeto a texto (print, o una operación con un
+// string) lee todo lo que muestra su toString —los atributos de una instancia
+// o un monitor, los campos de un Request, el contador de un semáforo, y lo
+// mismo para lo que contienen—. Si es un monitor y el hilo no tiene su lock,
+// la lectura va marcada: lee atributos que si no solo toca quien tiene el
+// lock (ver Explorador.#sigueSolo).
+function registrarLecturaComoTexto(hilo, valor, vistos = new Set()) {
+  if (valor === null || typeof valor !== "object" || vistos.has(valor)) return;
+  vistos.add(valor);
+  const contenido = (memoria) => memoria.contenido.forEach(v => registrarLecturaComoTexto(hilo, v.valor, vistos));
+  if (Array.isArray(valor)) {
+    valor.forEach(v => registrarLecturaComoTexto(hilo, v, vistos));
+  } else if (valor instanceof InstanciaMonitor) {
+    hilo.dependencias.leer(valor.memoriaInstancia, undefined, { sinLock: valor.lock !== hilo });
+    contenido(valor.memoriaInstancia);
+  } else if (valor instanceof Instancia) {
+    hilo.dependencias.leer(valor.memoriaInstancia);
+    contenido(valor.memoriaInstancia);
+  } else if (valor instanceof Request) {
+    hilo.dependencias.leer(valor);
+    Object.values(valor._campos).forEach(v => registrarLecturaComoTexto(hilo, v, vistos));
+  } else if (valor instanceof Semaphore) {
+    hilo.dependencias.leer(valor, "contador");
+  }
+}
+
 // Las instrucciones de una función o método para una llamada: cada activación
 // trabaja con sus propias copias de las del parseo. Si dos llamadas usaran los
 // mismos objetos —una recursión, o un hilo hijo y su padre (o dos hermanos) en
@@ -76,6 +102,9 @@ class OperacionBinaria extends Instruccion {
     } else {
       const a = this.izq.resolverPuro();
       const b = this.der.resolverPuro();
+      // Con un objeto, JS lo pasa a texto (ej. 'valor: ' + c): lee su estado
+      registrarLecturaComoTexto(hilo, a);
+      registrarLecturaComoTexto(hilo, b);
       this.resultado = this.operar(a, b);
       hilo.informar(this.tipoOp, `${a} ${this.simbolo} ${b} = ${this.resultado}`);
       this.resuelto = true;
@@ -253,12 +282,18 @@ export class Imprimir extends Instruccion {
       this.valor.resolver(hilo);
     } else {
       const v = this.valor.resolverPuro();
+      // Se imprime el texto de este momento: un objeto (una instancia, un
+      // monitor, un Request) puede cambiar después, y la consola tiene que
+      // mostrar lo que valía al imprimirlo. Además, un objeto no se puede
+      // mandar a la UI tal cual (postMessage no copia sus métodos).
+      registrarLecturaComoTexto(hilo, v);
+      const impreso = v !== null && typeof v === "object" ? String(v) : v;
       // La consola es un recurso compartido más: el orden de los print de
       // threads distintos cambia la salida (el nombre no puede chocar con una
       // variable, porque "<" no es válido en un identificador)
       hilo.dependencias.escribir("<consola>");
-      this.consola.log(v);
-      hilo.informar("Imprimir", v);
+      this.consola.log(impreso);
+      hilo.informar("Imprimir", impreso);
       this.resuelto = true;
     }
   }

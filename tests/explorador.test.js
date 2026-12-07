@@ -916,3 +916,48 @@ test("explorar(): hijos y padre en el mismo método de un monitor no se pisan la
   assert.equal(r.deadlocks.length, 0);
   assert.deepEqual(valoresDe(r, "m"), ["M(n: 3)"]);
 });
+
+test("explorar() ve un monitor impreso a mitad de una sección crítica", () => {
+  // print(m) lee los atributos sin tomar el lock: puede ver n en 1, en medio
+  // de inc(). Así que para ese monitor no vale correr la sección crítica como
+  // un solo paso (sin esto, faltaba "M(n: 1)").
+  const r = new Explorador(`
+    monitor M {
+      local Int n = 0
+      function inc() {
+        n = n + 1
+        n = n + 1
+      }
+    }
+    global M m = new M()
+    Thread(1){
+      m.inc()
+    }
+    Thread(1){
+      print(m)
+    }
+  `).explorar();
+  assert.equal(r.truncado, false);
+  assert.deepEqual([...r.salidasConsola.keys()].sort(), ["M(n: 0)", "M(n: 1)", "M(n: 2)"]);
+});
+
+test("explorar() ve que pasar un objeto a texto lee su estado", () => {
+  // 'c: ' + c pasa la instancia a texto en ese momento: choca con c.inc()
+  const r = new Explorador(`
+    class C {
+      local Int v = 0
+      function inc() {
+        v = v + 1
+      }
+    }
+    global C c = new C()
+    global String s = ''
+    Thread(1){
+      c.inc()
+    }
+    Thread(1){
+      s = 'c: ' + c
+    }
+  `).explorar();
+  assert.deepEqual(valoresDe(r, "s"), ["c: C(v: 0)", "c: C(v: 1)"]);
+});

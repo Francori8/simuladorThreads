@@ -960,3 +960,32 @@ test("un hilo hijo y su padre pueden estar a la vez en el mismo método de un mo
     assert.equal(sim.mem.verValor("m").toString(), "M(n: 3)");
   }
 });
+
+test("print de un objeto muestra su estado en ese momento, no el final", () => {
+  // Antes la consola guardaba el objeto y lo pasaba a texto al final
+  const { consola } = correr(`
+    class C {
+      local Int v = 0
+      function inc() {
+        v = v + 1
+      }
+    }
+    monitor M {
+      local Int n = 0
+      function inc() {
+        n = n + 1
+      }
+    }
+    global C c = new C()
+    global M m = new M()
+    Thread(1){
+      print(c)
+      print(m)
+      c.inc()
+      m.inc()
+      print(c)
+      print(m)
+    }
+  `);
+  assert.deepEqual(consola, ["C(v: 0)", "M(n: 0)", "C(v: 1)", "M(n: 1)"]);
+});

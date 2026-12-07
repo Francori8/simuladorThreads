@@ -13,13 +13,19 @@
 //     atributo o campo), o undefined si es el recurso entero.
 //   - escritura: si lo modifica. Las operaciones de sincronización (acquire,
 //     send, entrar a un monitor...) siempre cuentan como escritura.
+//   - sinLock (solo si es true): leyó los atributos de un monitor sin tener
+//     su lock (al pasarlo a texto: ver registrarLecturaComoTexto).
 export default class RegistroDependencias {
   constructor() {
     this._accesos = [];
   }
 
   // `recurso`: el nombre de una variable global, o un objeto con idRecurso
-  leer(recurso, sub) { this._accesos.push({ base: base(recurso), sub, escritura: false }); }
+  leer(recurso, sub, { sinLock = false } = {}) {
+    const acceso = { base: base(recurso), sub, escritura: false };
+    if (sinLock) acceso.sinLock = true;
+    this._accesos.push(acceso);
+  }
   escribir(recurso, sub) { this._accesos.push({ base: base(recurso), sub, escritura: true }); }
 
   delTurno() { return this._accesos; }

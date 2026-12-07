@@ -106,12 +106,13 @@ export default class Explorador {
   // huella del estado (ver huella.js). `conocidos`: los eventos de los primeros
   // pasos, si ya se conocen de una ejecución anterior con el mismo principio
   // (ver explorar): esos pasos se repiten sin volver a anotar nada, que es lo caro.
+  // `noProtegidos`: memorias de monitores que alguien lee sin su lock (ver #sigueSolo).
   // Devuelve un evento por paso con quién corrió, cuántos micro-pasos dio,
   // qué recursos compartidos tocó (ver dependencias.js), qué threads estaban
   // habilitados antes, a cuáles habilitó (despertó, creó o les liberó lo que
   // esperaban) o cortó (el padre que termina a sus hijos), y qué esperaba cada
   // thread que quedó esperando un recurso ocupado.
-  #correr(prefijo, elegir, conocidos = []) {
+  #correr(prefijo, elegir, conocidos = [], noProtegidos = new Set()) {
     reiniciarIdsRecurso(); // mismos objetos, mismos ids en todas las ejecuciones con el mismo principio
     const mem = new Memoria();
     const consolaVirtual = { lines: [], log(msg) { this.lines.push(msg); } };
@@ -161,7 +162,7 @@ export default class Explorador {
           evento.accesos.push(...micro.accesos);
           evento.habilito.push(...micro.habilito);
           evento.corto.push(...micro.corto);
-        } while (!result.done && Explorador.#sigueSolo(estadoGlobal, micro, estado));
+        } while (!result.done && Explorador.#sigueSolo(estadoGlobal, micro, estado, noProtegidos));
         evento.esperan = estado.esperan;
         if (evento.hilo !== null) evento.accesos = Explorador.#seccionesCompletas(evento.accesos, estadoGlobal.threads[evento.hilo]);
         eventos.push(evento);
@@ -259,15 +260,17 @@ export default class Explorador {
   //    Lipton: toda la sección crítica puede correr de una vez. El paso
   //    termina cuando lo suelta o hace algo no protegido (un print, una
   //    global). Salvo que haya hijos cortables: si uno espera el lock, que
-  //    esté bloqueado o listo cuando su padre termina cambia el final.
+  //    esté bloqueado o listo cuando su padre termina cambia el final. Y
+  //    salvo los atributos de un monitor que alguien lee sin su lock (al
+  //    pasarlo a texto, `noProtegidos`): ese puede ver la sección a medias.
   // Y nunca sigue si habilitó o cortó a otro thread, o si ya no está habilitado.
-  static #sigueSolo(estadoGlobal, micro, estado) {
+  static #sigueSolo(estadoGlobal, micro, estado, noProtegidos) {
     if (micro.hilo === null || micro.soloEspero || micro.habilito.length > 0 || micro.corto.length > 0) return false;
     if (!estado.habilitados.includes(micro.hilo)) return false;
     if (micro.accesos.length === 0) return true;
     if (estadoGlobal.threads.some(th => Explorador.#cortable(th))) return false;
     const protegidos = new Set(estadoGlobal.threads[micro.hilo].monitoresTomados().flatMap(m => m.recursosProtegidos()));
-    return micro.accesos.every(a => protegidos.has(a.base));
+    return micro.accesos.every(a => protegidos.has(a.base) && !noProtegidos.has(a.base));
   }
 
   // Fisher-Yates — no muta el array de entrada.
@@ -386,7 +389,30 @@ export default class Explorador {
     // vez que se exploró con otros threads dormidos
     const explorados = new Map();
     const unicas = new Map(); // entradas de resumen distintas (ver entradaUnica)
+    const noProtegidos = new Set(); // memorias de monitores leídas sin su lock (ver #sigueSolo)
     let prefijo = [];
+    // Si una ejecución lee los atributos de un monitor sin tener su lock, lo
+    // explorado hasta ahí agrupó sus secciones críticas suponiendo que nadie
+    // las podía ver a medias: se vuelve a empezar sin agruparlas. Lo que se
+    // encontró sigue valiendo (son ejecuciones reales).
+    const leyoSinLock = (r) => {
+      let nueva = false;
+      for (const e of r.eventos) {
+        for (const a of e.accesos) {
+          if (a.sinLock && !noProtegidos.has(a.base)) {
+            noProtegidos.add(a.base);
+            nueva = true;
+          }
+        }
+      }
+      if (nueva) {
+        nodos.length = 0;
+        prefijo = [];
+        explorados.clear();
+        unicas.clear();
+      }
+      return nueva;
+    };
     while (true) {
       if (corridas >= maxCaminos) {
         resultado.truncado = true;
@@ -408,10 +434,12 @@ export default class Explorador {
       // muestreo solo sumaba tiempo.
       if (corridas > MUESTREO_DESDE && corridas % MUESTREO_CADA === 0) {
         let eleccionesAlAzar = 0;
-        registrar(this.#correr([], (_, habilitados, __, sinEleccion) => {
+        const alAzar = this.#correr([], (_, habilitados, __, sinEleccion) => {
           if (habilitados.length > 1 && ++eleccionesAlAzar > maxProfundidad) return undefined;
           return habilitados.length > 0 ? habilitados[Math.floor(Math.random() * habilitados.length)] : sinEleccion;
-        }));
+        }, [], noProtegidos);
+        registrar(alAzar);
+        leyoSinLock(alAzar);
         avisarProgreso();
         continue;
       }
@@ -446,9 +474,10 @@ export default class Explorador {
           huella: huellaNodo, resumen: huellaNodo ? new Map() : null,
         };
         return elegido;
-      }, conocidos);
+      }, conocidos, noProtegidos);
       if (!redundante && !yaExplorado) registrar(r);
       avisarProgreso();
+      if (leyoSinLock(r)) continue;
 
       // Lo que tocó cada paso: lo usan los sleep sets de las ramas hermanas
       r.eventos.forEach((e, paso) => {
