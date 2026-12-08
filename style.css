@@ -289,6 +289,26 @@ main[hidden] {
   color: #6ee7a7;
 }
 
+/* Cerrar el resultado de Verificar: arriba a la derecha, el texto lo rodea */
+.verificar-cerrar {
+  float: right;
+  margin: -4px -6px 4px 8px;
+  padding: 2px 8px;
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: var(--radio);
+  color: inherit;
+  font-size: 0.85rem;
+  line-height: 1.4;
+  cursor: pointer;
+  opacity: 0.75;
+}
+
+.verificar-cerrar:hover,
+.verificar-cerrar:focus-visible {
+  opacity: 1;
+}
+
 /* Botones "Ver en Paso a paso" debajo de un deadlock encontrado por Verificar */
 .verificar-caminos {
   display: flex;

@@ -409,7 +409,7 @@ Ningún ejemplo del catálogo necesita más caminos que antes. Los muy chicos pu
 - `dependencias.js` — el registro de accesos compartidos de cada paso, que usa el análisis de carreras.
 - `huella.js` — la huella (hash) de un estado de la ejecución, para la caché de estados de `explorar()`.
 - `explorador.worker.js` — mismo patrón que `simulador.worker.js`, corre la exploración en background y reporta progreso.
-- UI (`verificar.js`, botón "Verificar" en `index.html`): un resumen como "1.240 caminos explorados (exploración completa)", "✅ Sin deadlock en los caminos explorados." o "❌ Deadlock encontrado en 4 de 1.240 caminos.", los valores finales de cada variable ("⚠️ `contador`: 1 (23%), 2 (77%)") y las salidas de consola posibles. Cada resultado tiene un botón que lo reproduce en Paso a paso: "Ver en Paso a paso" para un deadlock, "variable = valor" para un valor final, "Ver salida N" para una salida.
+- UI (`verificar.js`, botón "Verificar" en `index.html`): un resumen como "1.240 caminos explorados (exploración completa)", "✅ Sin deadlock en los caminos explorados." o "❌ Deadlock encontrado en 4 de 1.240 caminos.", los valores finales de cada variable ("⚠️ `contador`: 1 (23%), 2 (77%)") y las salidas de consola posibles. Cada resultado tiene un botón que lo reproduce en Paso a paso: "Ver en Paso a paso" para un deadlock, "variable = valor" para un valor final, "Ver salida N" para una salida. Con el resultado en pantalla, el ✕ de arriba a la derecha cierra el panel.
 
 #### Plan de trabajo (tareas chicas y verificables)
 

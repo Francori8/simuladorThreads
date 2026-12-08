@@ -42,6 +42,7 @@ export function iniciarVerificacion(codigo, limiteRepeticiones) {
       panel.className = "panel-error--error";
       panel.textContent = data.error?.formateado ?? data.error?.message ?? "Error desconocido al verificar.";
     }
+    agregarCerrar(panel);
   };
 
   worker.onerror = (e) => {
@@ -50,6 +51,7 @@ export function iniciarVerificacion(codigo, limiteRepeticiones) {
     worker = null;
     panel.className = "panel-error--error";
     panel.textContent = `Error del worker: ${e.message}`;
+    agregarCerrar(panel);
   };
 
   worker.postMessage({
@@ -68,6 +70,19 @@ export function cancelarVerificacion() {
   $("btn-verificar").disabled = false;
   $("btn-verificar-cancelar").hidden = true;
   $("panel-verificar").hidden = true;
+}
+
+// Botón para cerrar el panel una vez que hay un resultado (mientras explora
+// está "Cancelar verificación"): libera el lugar debajo del editor.
+function agregarCerrar(panel) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "verificar-cerrar";
+  btn.textContent = "✕";
+  btn.title = "Cerrar el resultado de Verificar";
+  btn.setAttribute("aria-label", "Cerrar el resultado de Verificar");
+  btn.addEventListener("click", () => { panel.hidden = true; });
+  panel.prepend(btn);
 }
 
 function renderResultado(panel, data) {
