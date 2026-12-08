@@ -3,6 +3,7 @@ import EstadoGlobal from "./estadoGlobal.js";
 import { parsear } from "./parser.js";
 import { chocan, reiniciarIdsRecurso } from "./dependencias.js";
 import { huella } from "./huella.js";
+import { Escritura, InicializarLocal, EscrituraIndexada, LanzarThreads } from "./instrucciones.js";
 
 // Muestreo al azar dentro de explorar(): desde cuántos caminos, y cada cuántos
 const MUESTREO_DESDE = 20000;
@@ -10,7 +11,7 @@ const MUESTREO_CADA  = 10;
 
 // Estados guardados en la caché de explorar(), como mucho: pasado eso no se
 // guardan más (solo se pierde poda, nunca un resultado). Pone un techo a la
-// memoria en programas que no terminan; Lectores-Escritores usa unos 60.000.
+// memoria en programas que no terminan; Lectores-Escritores usa unos 40.000.
 const MAX_EXPLORADOS = 300000;
 
 // Explorador: corre el mismo motor de ejecución que Simulador/pasoapaso, pero
@@ -107,12 +108,13 @@ export default class Explorador {
   // pasos, si ya se conocen de una ejecución anterior con el mismo principio
   // (ver explorar): esos pasos se repiten sin volver a anotar nada, que es lo caro.
   // `noProtegidos`: memorias de monitores que alguien lee sin su lock (ver #sigueSolo).
+  // `inmutables`: globales que nadie escribe (ver #globalesInmutables).
   // Devuelve un evento por paso con quién corrió, cuántos micro-pasos dio,
   // qué recursos compartidos tocó (ver dependencias.js), qué threads estaban
   // habilitados antes, a cuáles habilitó (despertó, creó o les liberó lo que
   // esperaban) o cortó (el padre que termina a sus hijos), y qué esperaba cada
   // thread que quedó esperando un recurso ocupado.
-  #correr(prefijo, elegir, conocidos = [], noProtegidos = new Set()) {
+  #correr(prefijo, elegir, { conocidos = [], noProtegidos = new Set(), inmutables = new Set() } = {}) {
     reiniciarIdsRecurso(); // mismos objetos, mismos ids en todas las ejecuciones con el mismo principio
     const mem = new Memoria();
     const consolaVirtual = { lines: [], log(msg) { this.lines.push(msg); } };
@@ -156,7 +158,7 @@ export default class Explorador {
           estadoGlobal.threadIdForzado = elegido;
           result = generador.next();
           estado = Explorador.#clasificar(estadoGlobal);
-          micro = Explorador.#microPaso(estadoGlobal, pasosAntes, antes, estado);
+          micro = Explorador.#microPaso(estadoGlobal, pasosAntes, antes, estado, inmutables);
           evento.hilo = micro.hilo;
           evento.pasos++;
           evento.accesos.push(...micro.accesos);
@@ -208,7 +210,7 @@ export default class Explorador {
     return Boolean(hilo.padre) && vivo(hilo) && vivo(hilo.padre);
   }
 
-  static #microPaso(estadoGlobal, pasosAntes, antes, despues) {
+  static #microPaso(estadoGlobal, pasosAntes, antes, despues, inmutables) {
     // En un turno corre un solo thread (o ninguno: el scheduler solo despierta a los que dormían)
     const corrio = estadoGlobal.threads.find((th, i) => th.pasosEjecutados !== pasosAntes[i]) ?? null;
     const id = corrio?.id ?? null;
@@ -222,7 +224,8 @@ export default class Explorador {
     return {
       hilo: id,
       soloEspero,
-      accesos: corrio && !soloEspero ? corrio.dependencias.delTurno() : [],
+      // Leer una global que nadie escribe no choca con nada
+      accesos: corrio && !soloEspero ? corrio.dependencias.delTurno().filter(a => a.escritura || !inmutables.has(a.base)) : [],
       habilito: despues.habilitados.filter(h => h !== id && !antes.habilitados.includes(h)),
       corto,
     };
@@ -277,6 +280,30 @@ export default class Explorador {
     if (estadoGlobal.threads.some(th => Explorador.#cortable(th))) return false;
     const protegidos = new Set(hilo.monitoresTomados().flatMap(m => m.recursosProtegidos()));
     return micro.accesos.every(a => protegidos.has(a.base) && !noProtegidos.has(a.base));
+  }
+
+  // Globales que ninguna instrucción del programa puede escribir: valen siempre
+  // lo mismo, así que leerlas no choca con nada (ej. el monitor `db` de
+  // Lectores-Escritores, que todos leen antes de cada llamada: sin esto cada
+  // lectura era un punto de elección más). Una global solo cambia por una
+  // asignación (`x = …`, `l[i] = …`) o por un `local` con su mismo nombre (si
+  // no hay local, escribe la global); se buscan en todas las instrucciones —
+  // threads, funciones, métodos, constructores e hilos hijos, que se parsean
+  // al lanzarlos—, y alcanza con que el nombre coincida, aunque sea otra variable.
+  #globalesInmutables() {
+    const mem = new Memoria();
+    const threads = parsear(this.codigo, mem, { log() {} }, this.limiteRepeticiones);
+    const asignadas = new Set();
+    const vistos = new Set();
+    const recorrer = (v) => {
+      if (v === null || typeof v !== "object" || vistos.has(v)) return;
+      vistos.add(v);
+      if (v instanceof Escritura || v instanceof InicializarLocal || v instanceof EscrituraIndexada) asignadas.add(v.nombre);
+      if (v instanceof LanzarThreads) v.threadDefs.forEach(def => recorrer(def.instruccionesFn()));
+      for (const x of Array.isArray(v) ? v : Object.values(v)) recorrer(x);
+    };
+    recorrer(threads);
+    return new Set(mem.contenido.map(v => v.nombre).filter(nombre => !asignadas.has(nombre)));
   }
 
   // Fisher-Yates — no muta el array de entrada.
@@ -396,6 +423,7 @@ export default class Explorador {
     const explorados = new Map();
     const unicas = new Map(); // entradas de resumen distintas (ver entradaUnica)
     const noProtegidos = new Set(); // memorias de monitores leídas sin su lock (ver #sigueSolo)
+    const inmutables = this.#globalesInmutables();
     let prefijo = [];
     // Si una ejecución lee los atributos de un monitor sin tener su lock, lo
     // explorado hasta ahí agrupó sus secciones críticas suponiendo que nadie
@@ -443,7 +471,7 @@ export default class Explorador {
         const alAzar = this.#correr([], (_, habilitados, __, sinEleccion) => {
           if (habilitados.length > 1 && ++eleccionesAlAzar > maxProfundidad) return undefined;
           return habilitados.length > 0 ? habilitados[Math.floor(Math.random() * habilitados.length)] : sinEleccion;
-        }, [], noProtegidos);
+        }, { noProtegidos, inmutables });
         registrar(alAzar);
         leyoSinLock(alAzar);
         avisarProgreso();
@@ -480,7 +508,7 @@ export default class Explorador {
           huella: huellaNodo, resumen: huellaNodo ? new Map() : null,
         };
         return elegido;
-      }, conocidos, noProtegidos);
+      }, { conocidos, noProtegidos, inmutables });
       if (!redundante && !yaExplorado) registrar(r);
       avisarProgreso();
       if (leyoSinLock(r)) continue;

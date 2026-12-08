@@ -1000,3 +1000,48 @@ test("explorar() encuentra el deadlock de monitores cruzados aunque el segundo l
   assert.ok(r.deadlocks.length > 0);
   assert.deepEqual(valoresDe(r, "m"), ["M(n: 1)"]);
 });
+
+test("explorar() no ignora una global que solo se asigna en una función, un método o un hilo hijo", () => {
+  // Leer una global que nada asigna no cuenta como acceso (ver
+  // Explorador.#globalesInmutables). Una asignación en cualquier parte del
+  // programa la saca de esa lista: si no, el print de B no vería el 1.
+  const lector = `
+    Thread(1, 'B'){
+      print(x)
+    }
+  `;
+  const casos = [`
+    global Int x = 0
+    function poner() {
+      x = 1
+    }
+    Thread(1, 'A'){
+      poner()
+    }
+  `, `
+    class C {
+      function poner() {
+        x = 1
+      }
+    }
+    global Int x = 0
+    global C c = new C()
+    Thread(1, 'A'){
+      c.poner()
+    }
+  `, `
+    global Int x = 0
+    process Padre(){
+      Thread(1, 'H'){
+        x = 1
+      }
+      local Int z = 0
+      z = z + 1
+    }
+  `];
+  for (const codigo of casos) {
+    const r = new Explorador(codigo + lector).explorar();
+    assert.equal(r.truncado, false);
+    assert.deepEqual([...r.salidasConsola.keys()].sort(), ["0", "1"]);
+  }
+});

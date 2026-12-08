@@ -348,7 +348,7 @@ Si en el futuro la re-ejecución resulta demasiado lenta y hace falta clonado re
 
 Está probado que así se alcanzan todos los deadlocks y todos los estados finales, corriendo una ejecución por cada orden distinto de los pasos que chocan, no una por cada entrelazado.
 
-**Qué cuenta como acceso compartido** (`dependencias.js`, registrado por turno: un micro-paso, o una función `atomic` entera): variables globales, distinguiendo lectura y escritura (`l` choca con `l[i]`, pero `l[0]` no choca con `l[1]`); atributos de cualquier instancia, aunque cada thread la tenga en una variable local; campos de un `Request`; operaciones de semáforos, canales y monitores, incluidos `wait`/`notify` (cambian quién tiene el lock); la consola (el orden de los `print` de threads distintos cambia la salida); pasar un objeto a texto (un `print`, o una operación con un string como `'c: ' + c`), que lee todo lo que muestra: atributos, campos o el contador de un semáforo; y la "vida" de un hilo hijo, que decide el final de su padre (lo corte o no). Los objetos se identifican por orden de creación (`idRecurso`), con la cuenta reiniciada en cada ejecución, para poder comparar pasos de ejecuciones distintas (lo necesitan los sleep sets).
+**Qué cuenta como acceso compartido** (`dependencias.js`, registrado por turno: un micro-paso, o una función `atomic` entera): variables globales, distinguiendo lectura y escritura (`l` choca con `l[i]`, pero `l[0]` no choca con `l[1]`); atributos de cualquier instancia, aunque cada thread la tenga en una variable local; campos de un `Request`; operaciones de semáforos, canales y monitores, incluidos `wait`/`notify` (cambian quién tiene el lock); la consola (el orden de los `print` de threads distintos cambia la salida); pasar un objeto a texto (un `print`, o una operación con un string como `'c: ' + c`), que lee todo lo que muestra: atributos, campos o el contador de un semáforo; y la "vida" de un hilo hijo, que decide el final de su padre (lo corte o no). Leer una global que ninguna instrucción del programa asigna no cuenta: vale siempre lo mismo (ej. el monitor `db` de Lectores-Escritores, que cada thread lee antes de cada llamada); se busca cualquier asignación a ese nombre en threads, funciones, métodos, constructores e hilos hijos, aunque sea a otra variable que se llame igual. Los objetos se identifican por orden de creación (`idRecurso`), con la cuenta reiniciada en cada ejecución, para poder comparar pasos de ejecuciones distintas (lo necesitan los sleep sets).
 
 Encima de eso, cuatro reducciones que no cambian lo que se encuentra:
 
@@ -382,8 +382,8 @@ Los programas al azar mezclan semáforos débiles y fuertes, monitores con `wait
 | `repeat`/`for` con 2 threads (`c2`, `c3`) | más de 60.000 | no termina | 328 | ~75 |
 | Filósofos, 5 threads (`a3`, `a4`) | — | no termina (ni con 100.000) | ~1.700, en menos de 1 s, pero perdía salidas (ver abajo) | ~120, 0,3 s, siempre las 120 salidas |
 | Split mutex (`s1`) | — | — | no termina (100.000 en ~40 s) | **1** (10 ms) |
-| Lectores-Escritores (`m3`) | — | — | no termina (100.000 en ~70–80 s) | **~2.800** (17–20 s) |
-| Lectores-Escritores, prioridad escritores (`m4`) | — | — | no termina (100.000 en ~90 s) | **~2.000** (~12 s) |
+| Lectores-Escritores (`m3`) | — | — | no termina (100.000 en ~70–80 s) | **~2.000** (9–11 s) |
+| Lectores-Escritores, prioridad escritores (`m4`) | — | — | no termina (100.000 en ~90 s) | **~2.000** (8–9 s) |
 | Barrera (`m5`) | — | — | 7.689 (1,4–2,7 s) | 108 (0,1 s) |
 | Contador con semáforo (`cl2`) | — | — | 6.355 (1,2–1,5 s) | 10 (0,1 s) |
 | Threads dentro de proceso (`ch3`) | — | — | 86.700 (15–40 s) | 6.500 (4–6 s) |
@@ -396,8 +396,8 @@ Ningún ejemplo del catálogo necesita más caminos que antes. Los muy chicos pu
 - De la poda anterior a DPOR: no registraba que el final de un padre corta a sus hijos (perdía los caminos donde el hijo corre antes); registraba `l` y `l[i]` como recursos distintos; una lectura `l[i]` dejaba una copia local de la lista y las lecturas siguientes no se veían; de una función `atomic` solo quedaba registrado el último micro-paso; y las ramas hijas se armaban desalineadas cuando había pasos sin elección antes de la bifurcación.
 
 **Limitaciones**:
-- Los programas donde el orden de muchas secciones críticas cambia los valores intermedios siguen siendo los más caros: las dos versiones de Lectores-Escritores terminan, pero tardan entre 12 y 20 s en Node (20 a 30 s en Chrome) y corren unas 15.000 a 20.000 ejecuciones (la mayoría se corta enseguida en un estado ya visto). Verificar muestra el progreso mientras tanto.
-- La caché ocupa memoria: un resumen por estado explorado (en Lectores-Escritores, unos 60.000 estados).
+- Los programas donde el orden de muchas secciones críticas cambia los valores intermedios siguen siendo los más caros: las dos versiones de Lectores-Escritores terminan, pero tardan entre 8 y 11 s (en Node y en Chrome) y corren unas 13.000 a 20.000 ejecuciones (la mayoría se corta enseguida en un estado ya visto). Verificar muestra el progreso mientras tanto.
+- La caché ocupa memoria: un resumen por estado explorado (en Lectores-Escritores, unos 35.000 a 42.000 estados).
 - Contar la consola como recurso compartido tiene costo: un programa que imprime mucho desde varios threads explora un camino por cada orden posible de sus `print`. Es el precio de poder mostrar todas las salidas.
 - Con hilos hijos que su padre todavía puede cortar, sus esperas se exploran como pasos y las secciones críticas no se agrupan: ahí la exploración es como antes.
 - Programas muy largos pueden cortarse por `maxCaminos` o `maxProfundidad`; en ese caso Verificar lo avisa ("exploración parcial").
@@ -421,7 +421,7 @@ Ningún ejemplo del catálogo necesita más caminos que antes. Los muy chicos pu
 5. [x] Reporte de valores finales por variable global: `valoresPorVariable` acumula, por nombre de variable, un `Map<valor, cantidadDeCaminos>`.
 6. [x] Poda de "no bifurcar con 1 solo preparado" — natural del punto 2 (`threadPreparados().length > 1` es la condición de bifurcación). La poda que se sumó después (`#candidatosRelevantes`) fue reemplazada por DPOR + sleep sets (ver arriba).
 
-**Etapa 2 — tests de validación** (`tests/explorador.test.js`) — **completada con alcance ajustado**: 10 tests en ese momento (hoy son 39, y `npm test` corre 105 en total, ~40 s, la mayor parte explorando Lectores-Escritores):
+**Etapa 2 — tests de validación** (`tests/explorador.test.js`) — **completada con alcance ajustado**: 10 tests en ese momento (hoy son 41, y `npm test` corre 107 en total, ~30 s, la mayor parte explorando Lectores-Escritores):
 
 - [x] Determinismo de `ejecutarSecuencia([])` entre corridas repetidas.
 - [x] Forzar secuencias distintas cambia el resultado de forma predecible (pérdida de escritura vs. ejecución secuencial completa).
