@@ -393,6 +393,7 @@ Ningún ejemplo del catálogo necesita más caminos que antes. Los muy chicos pu
 
 **Huecos encontrados al validar** (corregidos):
 - La regla de Flanagan y Godefroid con sleep sets perdía órdenes (paso 3 de arriba). En Filósofos (`a3` y `a4`), que se daban por explorados completos, según el orden al azar del primer intento aparecían entre 98 y 118 de las 120 salidas de consola posibles. El caso mínimo quedó como test: tres threads y dos semáforos, donde a veces faltaba el orden `A B C`.
+- El mismo problema con un hijo que su padre corta: probar al hijo antes del final del padre no alcanza si en ese estado el hijo dormía; puede hacer falta que antes corra otro (que su `print` salga antes que el del hijo). Ahí se prueban todos los habilitados, como en Flanagan y Godefroid cuando no se puede agregar al thread. Apareció al explorar varias veces cada programa al azar con hijos y comparar los resultados: uno de tres threads y dos hijos perdía alguna salida en 16 de 40 exploraciones.
 - De la poda anterior a DPOR: no registraba que el final de un padre corta a sus hijos (perdía los caminos donde el hijo corre antes); registraba `l` y `l[i]` como recursos distintos; una lectura `l[i]` dejaba una copia local de la lista y las lecturas siguientes no se veían; de una función `atomic` solo quedaba registrado el último micro-paso; y las ramas hijas se armaban desalineadas cuando había pasos sin elección antes de la bifurcación.
 
 **Limitaciones**:
@@ -421,7 +422,7 @@ Ningún ejemplo del catálogo necesita más caminos que antes. Los muy chicos pu
 5. [x] Reporte de valores finales por variable global: `valoresPorVariable` acumula, por nombre de variable, un `Map<valor, cantidadDeCaminos>`.
 6. [x] Poda de "no bifurcar con 1 solo preparado" — natural del punto 2 (`threadPreparados().length > 1` es la condición de bifurcación). La poda que se sumó después (`#candidatosRelevantes`) fue reemplazada por DPOR + sleep sets (ver arriba).
 
-**Etapa 2 — tests de validación** (`tests/explorador.test.js`) — **completada con alcance ajustado**: 10 tests en ese momento (hoy son 41, y `npm test` corre 107 en total, ~30 s, la mayor parte explorando Lectores-Escritores):
+**Etapa 2 — tests de validación** (`tests/explorador.test.js`) — **completada con alcance ajustado**: 10 tests en ese momento (hoy son 45, y `npm test` corre 114 en total, ~30 s, la mayor parte explorando Lectores-Escritores):
 
 - [x] Determinismo de `ejecutarSecuencia([])` entre corridas repetidas.
 - [x] Forzar secuencias distintas cambia el resultado de forma predecible (pérdida de escritura vs. ejecución secuencial completa).

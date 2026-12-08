@@ -773,8 +773,16 @@ export default class Explorador {
       for (const hilo of e.habilito) habilitadoPor.set(hilo, j);
       nodos[j].reloj = relojes[j];
       if (analizado) return;
-      // Cortar a un thread habilitado choca con el paso que ya no va a dar: probar dárselo antes
-      for (const hilo of e.corto) nodos[j].backtrack.add(hilo);
+      // Cortar a un thread habilitado choca con el paso que ya no va a dar:
+      // probar dárselo antes. Si ahí dormía, ese orden ya se vio por otra
+      // rama, pero el que falta puede necesitar que antes corra otro (por
+      // ejemplo, un print que tiene que salir antes que el del hijo): como
+      // en Flanagan y Godefroid cuando no se puede agregar al thread, se
+      // prueban todos los habilitados.
+      for (const hilo of e.corto) {
+        if (nodos[j].dormidos.has(hilo)) nodos[j].habilitados.forEach(h => nodos[j].backtrack.add(h));
+        else nodos[j].backtrack.add(hilo);
+      }
 
       // Un thread que espera un recurso ocupado está deshabilitado, pero su
       // próximo paso (tomarlo) puede estar en carrera con quien se lo ocupó: si

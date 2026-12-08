@@ -1163,6 +1163,32 @@ test("explorar(): hijos y nietos que su padre corta mientras esperan (valores de
   }
 });
 
+test("explorar() no pierde un orden cuando el hijo que corta su padre duerme (sleep set)", () => {
+  // Para que 'b' salga después del print de T1, el hijo tiene que imprimir
+  // entre ese print y el final de su padre. Cuando T2 termina y lo corta,
+  // probar al hijo antes no alcanza si ahí dormía (ese orden ya se vio por
+  // otra rama): hay que probar a los demás, y entre ellos a T1. Antes, con
+  // algunos órdenes al azar, faltaban "0·b" y "1·b".
+  const codigo = `
+    global Int x = 0
+    Thread(1, 'T0'){
+      x = 1
+    }
+    Thread(1, 'T1'){
+      print(x)
+    }
+    Thread(1, 'T2'){
+      Thread(1){
+        print('b')
+      }
+    }
+  `;
+  for (let semilla = 1; semilla <= 60; semilla++) {
+    const r = conSemilla(semilla, () => new Explorador(codigo).explorar());
+    assert.deepEqual([...r.salidasConsola.keys()].sort(), ["0", "0\nb", "1", "1\nb", "b\n0", "b\n1"], `semilla ${semilla}`);
+  }
+});
+
 test("explorar(): un hijo que usa un monitor no deja agrupar las secciones críticas de los demás", () => {
   // "0·1" sale si el hijo lee el monitor e imprime antes de que T2 entre a
   // ver, y T1 incrementa al final. Ese orden no corta a nadie, pero si T1
