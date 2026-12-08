@@ -190,9 +190,14 @@ export default class Explorador {
   // Lectores-Escritores). `esperan`: id -> el acceso que haría al tomar el
   // recurso, para buscar carreras con quien se lo ocupó (ver #agendarCarreras).
   //
-  // No vale para un hijo que su padre todavía puede cortar: al terminar, el
-  // padre corta a los hijos preparados pero no a los bloqueados, así que ahí
-  // esperar o no sí cambia el final.
+  // No vale para un hijo que su padre todavía puede cortar. Que muera
+  // esperando o sin haber llegado da lo mismo (sale de la cola, ver
+  // EstadoGlobal.terminarHilosHijos), pero el final del padre está en carrera
+  // con que el hijo tome el recurso cuando se libere, y para probar ese orden
+  // DPOR tiene que poder elegir al hijo (ver `corto` en #agendarCarreras):
+  // elegir a uno que solo se anota para esperar es un paso sin accesos, que
+  // en un sleep set no se despierta nunca, y se perdía, por ejemplo, el
+  // deadlock de un hijo que muere con el lock tomado.
   static #clasificar(estadoGlobal) {
     const habilitados = [];
     const esperan = new Map();
@@ -204,7 +209,7 @@ export default class Explorador {
     return { habilitados, esperan };
   }
 
-  // Un hijo cuyo padre todavía no terminó (cuando termine, si el hijo está preparado lo corta)
+  // Un hijo cuyo padre todavía no terminó (cuando termine, lo corta)
   static #cortable(hilo) {
     const vivo = (th) => th.estaPreparado() || th.estaBloqueado() || th.estaDurmiendo();
     return Boolean(hilo.padre) && vivo(hilo) && vivo(hilo.padre);
@@ -262,10 +267,18 @@ export default class Explorador {
   //    nadie más puede tocarlos hasta que lo suelte. Es la reducción de
   //    Lipton: toda la sección crítica puede correr de una vez. El paso
   //    termina cuando lo suelta o hace algo no protegido (un print, una
-  //    global). Salvo que haya hijos cortables: si uno espera el lock, que
-  //    esté bloqueado o listo cuando su padre termina cambia el final. Y
-  //    salvo los atributos de un monitor que alguien lee sin su lock (al
-  //    pasarlo a texto, `noProtegidos`): ese puede ver la sección a medias.
+  //    global). Un hilo hijo nunca agrupa: cada paso suyo lee su propia vida
+  //    (ver Hilo.ejecutarPaso), que no protege ningún lock, y así el padre
+  //    puede terminar a mitad de la sección (el hijo muere con el lock tomado
+  //    y los atributos a medio cambiar). Y mientras haya hijos que su padre
+  //    todavía puede cortar, tampoco agrupan los demás: sin esto se pierden
+  //    órdenes cuando un hijo usa un monitor que otro usa en una sección
+  //    agrupada (ver el test "un hijo que usa un monitor no deja agrupar"),
+  //    aunque el orden que falta no corte a nadie. (Antes la razón era que el
+  //    padre cortaba al hijo listo pero no al bloqueado; hoy corta a los dos,
+  //    y el porqué de esta pérdida está sin explicar.) Tampoco se agrupan
+  //    los atributos de un monitor que alguien lee sin su lock (al pasarlo a
+  //    texto, `noProtegidos`): ese puede ver la sección a medias.
   // Y nunca sigue si habilitó o cortó a otro thread, o si ya no está
   // habilitado. Ni antes de tomar un segundo lock: entre tener uno y pedir
   // otro tiene que poder correr otro thread, o se pierde la espera circular

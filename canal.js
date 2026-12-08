@@ -37,7 +37,15 @@ export class Canal {
     // Sin dato: bloquear
     this.esperando.push({ hilo, instruccion });
     hilo.bloquearEnCanal(instruccion);
+    hilo.esperaEn = this;
     return null;
+  }
+
+  // Saca de la cola a un hilo que cortaron mientras esperaba (ver
+  // EstadoGlobal.terminarHilosHijos): si no, send le pasaría el valor a él.
+  quitarDeEspera(hilo, quienCorta) {
+    quienCorta.dependencias.escribir(this);
+    this.esperando = this.esperando.filter(e => e.hilo !== hilo);
   }
 
   toString() { return `Channel`; }

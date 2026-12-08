@@ -21,6 +21,14 @@ export class VariableCondicion {
     hilo.dependencias.escribir(this);
     this.cola.push({ hilo, instruccionWait });
     hilo.bloquearEnCondicion(instruccionWait);
+    hilo.esperaEn = this;
+  }
+
+  // Saca de la cola a un hilo que cortaron mientras esperaba (ver
+  // EstadoGlobal.terminarHilosHijos): si no, un notify se gastaría en él.
+  quitarDeEspera(hilo, quienCorta) {
+    quienCorta.dependencias.escribir(this);
+    this.cola = this.cola.filter(e => e.hilo !== hilo);
   }
 
   // Desencola el primero y lo pone a competir por el lock del monitor
@@ -145,7 +153,15 @@ export class InstanciaMonitor {
     hilo.dependencias.escribir(this, `espera ${hilo.id}`);
     this.colaLock.push(hilo);
     hilo.bloquearEnMonitor();
+    hilo.esperaEn = this;
     return false;
+  }
+
+  // Saca de la cola a un hilo que cortaron mientras esperaba el lock (ver
+  // EstadoGlobal.terminarHilosHijos): si no, al soltarse lo despertarían.
+  quitarDeEspera(hilo, quienCorta) {
+    quienCorta.dependencias.escribir(this, `espera ${hilo.id}`);
+    this.colaLock = this.colaLock.filter(h => h !== hilo);
   }
 
   // Para el Explorador: si intentarTomarLock(hilo) ahora solo lo dejaría
@@ -195,8 +211,12 @@ export class InstanciaMonitor {
   // lo anota en su lugar de espera.
   competirPorLock(hilo, quienNotifica) {
     quienNotifica.dependencias.escribir(this, `espera ${hilo.id}`);
-    if (this.lock === null) hilo.despertarParaCompetir(`el lock de ${this.nombreMonitor}`);
-    else this.colaLock.push(hilo);
+    if (this.lock === null) {
+      hilo.despertarParaCompetir(`el lock de ${this.nombreMonitor}`);
+    } else {
+      this.colaLock.push(hilo);
+      hilo.esperaEn = this;
+    }
   }
 
   getCondicion(nombre) {

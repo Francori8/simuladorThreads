@@ -619,7 +619,7 @@ test("explorar() da lo mismo que la fuerza bruta en programas chicos con esperas
         x = x * 2
         s.release()
       }`,
-    // El padre corta al hijo listo, pero no al bloqueado: esperar sí importa ahí
+    // El padre corta al hijo esté listo o bloqueado (y lo saca de la cola del semáforo)
     hijoBloqueado: `
       global Semaphore s = new Semaphore(0)
       global Int x = 0
@@ -631,6 +631,19 @@ test("explorar() da lo mismo que la fuerza bruta en programas chicos con esperas
       }
       Thread(1, 'L'){
         s.release()
+      }`,
+    // Si el padre corta al hijo mientras espera en receive, el valor queda en el canal
+    hijoEnReceive: `
+      global Channel c = new Channel()
+      global Int x = 0
+      Thread(1, 'Padre'){
+        Thread(1, 'Hijo'){
+          local Int v = c.receive()
+          x = x + v
+        }
+      }
+      Thread(1, 'Otro'){
+        c.send(1)
       }`,
     // Una global leída dentro de un método de monitor no la protege el lock
     globalEnMonitor: `
@@ -696,10 +709,11 @@ test("explorar(): semáforo fuerte con varios esperando, la cola decide el orden
 });
 
 test("explorar(): hijos que esperan el lock de un monitor mientras su padre termina", () => {
-  // Valores del oráculo exhaustivo. Si el padre termina con un hijo listo lo
-  // corta; si un hijo cortado tenía el lock, el otro queda esperándolo para
-  // siempre. (Cada uno suma algo distinto, para ver en el valor final quién
-  // llegó a hacerlo.)
+  // Valores del oráculo exhaustivo. Al terminar, el padre corta a los hijos
+  // que sigan vivos: al que tiene el lock y también al que lo espera. (Antes
+  // el que esperaba bloqueado sobrevivía y, si el cortado tenía el lock, se
+  // quedaba esperándolo para siempre: deadlock.) Cada uno suma algo distinto,
+  // para ver en el valor final quién llegó a hacerlo.
   const r = new Explorador(`
     monitor M {
       local Int n = 0
@@ -725,7 +739,7 @@ test("explorar(): hijos que esperan el lock de un monitor mientras su padre term
     }
   `, 3).explorar();
   assert.equal(r.truncado, false);
-  assert.ok(r.deadlocks.length > 0);
+  assert.equal(r.deadlocks.length, 0);
   assert.deepEqual(valoresDe(r, "m"), ["M(n: 1)", "M(n: 101)", "M(n: 11)", "M(n: 111)"]);
 });
 
@@ -1063,4 +1077,126 @@ test("explorar(): un local que se llama como una global no la cambia", () => {
   assert.equal(r.caminosExplorados, 1);
   assert.deepEqual([...r.salidasConsola.keys()], ["0"]);
   assert.deepEqual(valoresDe(r, "x"), ["0"]);
+});
+
+test("explorar(): hijos y nietos que su padre corta mientras esperan (valores del oráculo exhaustivo)", () => {
+  // En el primero, si el hijo muere con el lock tomado, T lo espera para
+  // siempre. Ese deadlock se perdía en 1 de cada 8 exploraciones si un hijo
+  // que solo iba a esperar el lock contaba como deshabilitado (ver
+  // Explorador.#clasificar), y aparece solo si su sección crítica no corre
+  // de una vez (ver #sigueSolo).
+  const casos = [
+    [`
+      monitor M {
+        local Int n = 0
+        function inc() {
+          n = n + 1
+        }
+      }
+      global M m = new M()
+      Thread(1, 'Padre'){
+        Thread(1, 'Hijo'){
+          m.inc()
+        }
+        m.inc()
+      }
+      Thread(1, 'T'){
+        m.inc()
+      }
+    `, true, { m: ["M(n: 2)", "M(n: 3)"] }],
+    // El notify le llega a Otro solo si el padre ya cortó al hijo; si no, se
+    // lo lleva el hijo y Otro espera para siempre
+    [`
+      monitor M {
+        local Int n = 0
+        function esperar() {
+          while (n == 0) {
+            wait()
+          }
+          n = n - 1
+        }
+        function avisar() {
+          n = n + 1
+          notify()
+        }
+      }
+      global M m = new M()
+      global Int x = 0
+      Thread(1, 'Padre'){
+        Thread(1, 'Hijo'){
+          m.esperar()
+          x = x + 1
+        }
+      }
+      Thread(1, 'Otro'){
+        m.esperar()
+        x = x + 10
+      }
+      Thread(1, 'Avisa'){
+        m.avisar()
+      }
+    `, true, { m: ["M(n: 0)"], x: ["10"] }],
+    // El final del hijo corta al nieto, esté esperando el semáforo o no
+    [`
+      global Semaphore s = new Semaphore(0)
+      global Int x = 0
+      Thread(1, 'Padre'){
+        Thread(1, 'Hijo'){
+          Thread(1, 'Nieto'){
+            s.acquire()
+            x = x + 1
+          }
+          s.acquire()
+          x = x + 10
+        }
+      }
+      Thread(1, 'L'){
+        s.release()
+      }
+    `, false, { s: ["Semaphore(0)", "Semaphore(1)"], x: ["0", "1", "10"] }],
+  ];
+  for (const [codigo, deadlock, valores] of casos) {
+    const r = new Explorador(codigo, 3).explorar();
+    assert.equal(r.truncado, false);
+    assert.equal(r.deadlocks.length > 0, deadlock);
+    for (const [variable, esperados] of Object.entries(valores)) assert.deepEqual(valoresDe(r, variable), esperados);
+  }
+});
+
+test("explorar(): un hijo que usa un monitor no deja agrupar las secciones críticas de los demás", () => {
+  // "0·1" sale si el hijo lee el monitor e imprime antes de que T2 entre a
+  // ver, y T1 incrementa al final. Ese orden no corta a nadie, pero si T1
+  // corría su sección de una vez (ver Explorador.#sigueSolo) mientras el hijo
+  // podía ser cortado, se perdía con la mitad de los órdenes al azar.
+  const codigo = `
+    monitor M {
+      local Int n = 1
+      function inc() {
+        n = n + 1
+      }
+      function ver() {
+        print(n)
+      }
+      function valor() {
+        return n
+      }
+    }
+    global Int x = 0
+    global Int y = 0
+    global M m = new M()
+    Thread(1, 'T1'){
+      m.inc()
+    }
+    Thread(1, 'T2'){
+      Thread(1){
+        y = m.valor()
+        print(x)
+      }
+      m.ver()
+    }
+  `;
+  for (let semilla = 1; semilla <= 40; semilla++) {
+    const r = conSemilla(semilla, () => new Explorador(codigo).explorar());
+    assert.deepEqual([...r.salidasConsola.keys()].sort(), ["0\n1", "0\n2", "1", "1\n0", "2", "2\n0"], `semilla ${semilla}`);
+  }
 });

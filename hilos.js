@@ -22,6 +22,9 @@ export default class Hilo {
     this.preparado = true;
     this.bloqueado = false;
     this._pasosSleep = 0;
+    // Dónde está anotado esperando (un Semaphore, Canal, VariableCondicion o
+    // InstanciaMonitor), para sacarlo de ahí si su padre lo corta
+    this.esperaEn = null;
     this.estadoGlobal = null;
     this._callStack = []; // frames de funciones: { bloque, proximaInstruccion, memoriaLocal, llamada }
     this.funciones = funciones; // tabla nombre -> { params, instrucciones }
@@ -96,6 +99,7 @@ export default class Hilo {
   despertar() {
     this.preparado = true;
     this.bloqueado = false;
+    this.esperaEn = null;
     this.informar("Despertado", `semáforo liberado`);
     if (this._acquirePendiente) {
       this._acquirePendiente.resolverComoDesbloqueado();
@@ -188,6 +192,7 @@ export default class Hilo {
   despertarDelCanal(instruccionReceive, valor) {
     this.preparado = true;
     this.bloqueado = false;
+    this.esperaEn = null;
     instruccionReceive.resolverComoDesbloqueado(valor);
     this._pendiente = null;
     this.informar("CanalReceive", `recibido: ${valor}`);
@@ -207,6 +212,7 @@ export default class Hilo {
   despertarParaCompetir(recurso) {
     this.preparado = true;
     this.bloqueado = false;
+    this.esperaEn = null;
     this._pendiente = null;
     this._acquirePendiente = null;
     this.informar("Despertado", `compite por ${recurso}`);
@@ -449,8 +455,9 @@ export default class Hilo {
 
   retornarFuncion(valor) {
     if (this._callStack.length === 0) {
-      // return en top-level — ignorar
-      this.preparado = false;
+      // return fuera de toda función: termina el thread como al llegar al
+      // final de su bloque (ver ejecutarPaso), cortando a sus hijos
+      this.bloque = [];
       return;
     }
     const frame = this._callStack.pop();

@@ -30,7 +30,15 @@ export class Semaphore {
       this.esperando.push(hilo);
       hilo.bloquear(null); // al despertarlo, su acquire vuelve a intentar
     }
+    hilo.esperaEn = this;
     return false;
+  }
+
+  // Saca de la cola a un hilo que cortaron mientras esperaba (ver
+  // EstadoGlobal.terminarHilosHijos): si no, release le pasaría el permiso a él.
+  quitarDeEspera(hilo, quienCorta) {
+    quienCorta.dependencias.escribir(this, this.fuerte ? undefined : `espera ${hilo.id}`);
+    this.esperando = this.esperando.filter(h => h !== hilo);
   }
 
   // Para el Explorador: si acquire() ahora solo dejaría al hilo esperando, el

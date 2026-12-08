@@ -162,6 +162,10 @@ export default class EstadoGlobal {
     hijo.setEstadoGlobal(this);
   }
 
+  // Cuando un padre termina, mueren todos sus hijos que sigan vivos: listos,
+  // bloqueados o durmiendo. Uno que esperaba un recurso sale de la cola (si
+  // no, un release, un send o un notify se lo daría a él); los locks de
+  // monitor que tenga quedan tomados.
   // `quienTermina`: el hilo cuyo final dispara esto (también corta a los nietos);
   // en su turno queda registrado que decidió la vida de cada hijo.
   terminarHilosHijos(padre, quienTermina = padre) {
@@ -170,9 +174,14 @@ export default class EstadoGlobal {
       // Lo corte o no (si ya terminó), el final del padre decide si el hijo
       // sigue vivo: choca con los pasos del hijo, que podrían no haber pasado
       quienTermina.dependencias.escribir(th);
-      if (th.estaPreparado()) {
+      if (th.estaPreparado() || th.estaBloqueado() || th.estaDurmiendo()) {
+        th.esperaEn?.quitarDeEspera(th, quienTermina);
+        th.esperaEn = null;
+        th._pendiente = null;
+        th._acquirePendiente = null;
         th.preparado = false;
         th.bloqueado = false;
+        th._pasosSleep = 0;
         th.informar("Terminado", `padre ${padre.nombre} terminó`);
         this.terminarHilosHijos(th, quienTermina);
       }

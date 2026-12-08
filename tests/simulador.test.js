@@ -1022,3 +1022,150 @@ test("un local tapa a la global que se llama igual, sin pisarla", () => {
   assert.equal(sim.mem.verValor("i"), 10);
   assert.equal(sim.mem.verValor("c").toString(), "C(n: 0)");
 });
+
+test("cuando el padre termina mueren todos sus hijos: listos, bloqueados o durmiendo", () => {
+  // Antes solo cortaba a los listos: uno dormido o bloqueado seguía después, y
+  // un release, un send o un notify se lo podía dar a él. Con probabilidad 0
+  // el padre duerme, el hijo corre y queda esperando, el padre termina, y
+  // recién después otro thread libera lo que el hijo esperaba.
+  const casos = [
+    // Dormido: ya no se despierta a escribir
+    [`
+      global Int x = 0
+      Thread(1, 'Padre'){
+        Thread(1, 'Hijo'){
+          sleep(5)
+          x = 1
+        }
+        sleep(1)
+      }
+    `, "x", "0", []],
+    // Bloqueado en un semáforo fuerte: el release no le pasa el permiso
+    [`
+      global Semaphore f = new Semaphore(0, true)
+      global Int x = 0
+      Thread(1, 'Padre'){
+        Thread(1, 'Hijo'){
+          f.acquire()
+          x = 1
+        }
+        sleep(3)
+      }
+      Thread(1, 'Otro'){
+        sleep(6)
+        f.release()
+        f.acquire()
+        x = 2
+      }
+    `, "x", "2", []],
+    // En wait(): el notify despierta al siguiente de la cola
+    [`
+      monitor M {
+        local Int n = 0
+        function esperar() {
+          wait()
+          n = n + 1
+        }
+        function avisar() {
+          notify()
+        }
+      }
+      global M m = new M()
+      Thread(1, 'Padre'){
+        Thread(1, 'Hijo'){
+          m.esperar()
+          print('hijo')
+        }
+        sleep(3)
+      }
+      Thread(1, 'Otro'){
+        sleep(1)
+        m.esperar()
+        print('otro')
+      }
+      Thread(1, 'Avisa'){
+        sleep(6)
+        m.avisar()
+      }
+    `, "m", "M(n: 1)", ["otro"]],
+    // Esperando el lock de un monitor: al soltarse no lo despiertan. (El padre
+    // lanza al hijo cuando T ya tiene el lock.)
+    [`
+      global Semaphore tengo = new Semaphore(0)
+      monitor M {
+        local Int n = 0
+        function inc() {
+          n = n + 1
+        }
+        function tomar() {
+          tengo.release()
+          sleep(6)
+          n = n + 10
+        }
+      }
+      global M m = new M()
+      Thread(1, 'Padre'){
+        tengo.acquire()
+        Thread(1, 'Hijo'){
+          m.inc()
+        }
+        sleep(3)
+      }
+      Thread(1, 'T'){
+        m.tomar()
+      }
+    `, "m", "M(n: 10)", []],
+    // En receive(): el valor queda en el canal para el siguiente
+    [`
+      global Channel c = new Channel()
+      global Int x = 0
+      Thread(1, 'Padre'){
+        Thread(1, 'Hijo'){
+          local Int v = c.receive()
+          x = 1
+        }
+        sleep(3)
+      }
+      Thread(1, 'Otro'){
+        sleep(6)
+        c.send(5)
+        local Int v = c.receive()
+        x = v
+      }
+    `, "x", "5", []],
+  ];
+  for (const [codigo, variable, valor, salida] of casos) {
+    const { sim, consola } = correr(codigo);
+    assert.equal(String(sim.mem.verValor(variable)), valor);
+    assert.deepEqual(consola, salida);
+    // Con cualquier orden, el hijo nunca llega a correr después de que el padre terminó
+    for (let i = 0; i < 20; i++) {
+      assert.equal(String(correr(codigo, { probabilidad: 0.5 }).sim.mem.verValor(variable)), valor);
+    }
+  }
+});
+
+test("un return fuera de toda función termina el thread y corta a sus hijos", () => {
+  // Antes solo lo frenaba: no quedaba "Terminado" en la traza y el hijo seguía
+  const { sim, consola } = correr(`
+    global Int x = 0
+    Thread(1, 'Padre'){
+      Thread(1, 'Hijo'){
+        sleep(3)
+        x = 1
+      }
+      local Int i = 0
+      while (i < 5) {
+        i = i + 1
+        if (i == 2) {
+          return 0
+        }
+        print(i)
+      }
+      print('no')
+    }
+  `);
+  assert.deepEqual(consola, [1]);
+  assert.equal(sim.mem.verValor("x"), 0);
+  assert.match(sim.trazaTexto(), /Padre \| Terminado/);
+});
