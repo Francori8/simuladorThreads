@@ -23,7 +23,7 @@ Thread(2){
 - `Thread(N)` crea N instancias del mismo bloque
 - `Thread(N, 'nombre')` crea N instancias con nombre — la traza muestra `TH N : Nombre`
 - `global Tipo nombre = valor` declara una variable compartida entre todos los threads. El valor inicial se calcula antes de que arranquen los threads: puede ser una expresión con literales, listas y globales declaradas más arriba (`global Int n = a * 3 + 1`)
-- `local Tipo nombre = valor` declara una variable local al thread
+- `local Tipo nombre = valor` declara una variable local al thread (o a la función o el método en curso). Si hay una global, un atributo o una variable del padre que se llamen igual, la tapa sin cambiarla; lo mismo la variable de un `for (local ...)`
 - Tipos disponibles: `Int`, `String`, `Bool`, `List`, `Semaphore`, `Semaphore[]`, `Channel`, y el nombre de una clase o un monitor declarados en el programa
 - `getId()` — id único del thread (el `N` de `TH N` en la traza)
 - `getIndex()` — posición del thread entre los N que creó su `Thread(N)` (de 0 a N-1); en un `process`, 0

@@ -259,7 +259,7 @@ export class InicializarLocal extends Instruccion {
     if (!this.expresion.estaResuelto()) {
       this.expresion.resolver(hilo);
     } else {
-      hilo.escribir(this.nombre, this.expresion.resolverPuro());
+      hilo.declararLocal(this.nombre, this.expresion.resolverPuro());
       this.resuelto = true;
     }
   }

@@ -3,7 +3,7 @@ import EstadoGlobal from "./estadoGlobal.js";
 import { parsear } from "./parser.js";
 import { chocan, reiniciarIdsRecurso } from "./dependencias.js";
 import { huella } from "./huella.js";
-import { Escritura, InicializarLocal, EscrituraIndexada, LanzarThreads } from "./instrucciones.js";
+import { Escritura, EscrituraIndexada, LanzarThreads } from "./instrucciones.js";
 
 // Muestreo al azar dentro de explorar(): desde cuántos caminos, y cada cuántos
 const MUESTREO_DESDE = 20000;
@@ -286,10 +286,10 @@ export default class Explorador {
   // lo mismo, así que leerlas no choca con nada (ej. el monitor `db` de
   // Lectores-Escritores, que todos leen antes de cada llamada: sin esto cada
   // lectura era un punto de elección más). Una global solo cambia por una
-  // asignación (`x = …`, `l[i] = …`) o por un `local` con su mismo nombre (si
-  // no hay local, escribe la global); se buscan en todas las instrucciones —
-  // threads, funciones, métodos, constructores e hilos hijos, que se parsean
-  // al lanzarlos—, y alcanza con que el nombre coincida, aunque sea otra variable.
+  // asignación (`x = …`, `l[i] = …`; un `local x` declara otra variable, ver
+  // Hilo.declararLocal); se buscan en todas las instrucciones —threads,
+  // funciones, métodos, constructores e hilos hijos, que se parsean al
+  // lanzarlos—, y alcanza con que el nombre coincida, aunque sea otra variable.
   #globalesInmutables() {
     const mem = new Memoria();
     const threads = parsear(this.codigo, mem, { log() {} }, this.limiteRepeticiones);
@@ -298,7 +298,7 @@ export default class Explorador {
     const recorrer = (v) => {
       if (v === null || typeof v !== "object" || vistos.has(v)) return;
       vistos.add(v);
-      if (v instanceof Escritura || v instanceof InicializarLocal || v instanceof EscrituraIndexada) asignadas.add(v.nombre);
+      if (v instanceof Escritura || v instanceof EscrituraIndexada) asignadas.add(v.nombre);
       if (v instanceof LanzarThreads) v.threadDefs.forEach(def => recorrer(def.instruccionesFn()));
       for (const x of Array.isArray(v) ? v : Object.values(v)) recorrer(x);
     };

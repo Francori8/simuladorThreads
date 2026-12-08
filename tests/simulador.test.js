@@ -989,3 +989,36 @@ test("print de un objeto muestra su estado en ese momento, no el final", () => {
   `);
   assert.deepEqual(consola, ["C(v: 0)", "M(n: 0)", "C(v: 1)", "M(n: 1)"]);
 });
+
+test("un local tapa a la global que se llama igual, sin pisarla", () => {
+  // Antes `local Int x = 5` escribía la global x si existía (lo mismo la
+  // variable de un for). También tapa a un atributo dentro de un método.
+  const { sim, consola } = correr(`
+    class C {
+      local Int n = 0
+      function f() {
+        local Int n = 7
+        print(n)
+      }
+    }
+    global Int x = 0
+    global Int i = 10
+    global C c = new C()
+    Thread(1){
+      local Int x = 5
+      x = x + 1
+      print(x)
+      for (local Int i = 0; i < 2; i = i + 1) {
+        print(i)
+      }
+      c.f()
+    }
+    Thread(1){
+      print(x)
+    }
+  `);
+  assert.deepEqual(consola, ["6", "0", "1", "7", "0"].map(Number));
+  assert.equal(sim.mem.verValor("x"), 0);
+  assert.equal(sim.mem.verValor("i"), 10);
+  assert.equal(sim.mem.verValor("c").toString(), "C(n: 0)");
+});

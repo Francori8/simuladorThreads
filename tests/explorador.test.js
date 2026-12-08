@@ -1045,3 +1045,22 @@ test("explorar() no ignora una global que solo se asigna en una función, un mé
     assert.deepEqual([...r.salidasConsola.keys()].sort(), ["0", "1"]);
   }
 });
+
+test("explorar(): un local que se llama como una global no la cambia", () => {
+  // Un `local x` declara otra variable (Hilo.declararLocal): A nunca toca la
+  // global, así que hay un solo camino y en él sigue en 0
+  const r = new Explorador(`
+    global Int x = 0
+    Thread(1, 'A'){
+      local Int x = 5
+      x = x + 1
+    }
+    Thread(1, 'B'){
+      print(x)
+    }
+  `).explorar();
+  assert.equal(r.truncado, false);
+  assert.equal(r.caminosExplorados, 1);
+  assert.deepEqual([...r.salidasConsola.keys()], ["0"]);
+  assert.deepEqual(valoresDe(r, "x"), ["0"]);
+});

@@ -280,6 +280,14 @@ export default class Hilo {
     }
   }
 
+  // `local x = …`: declara x en el alcance actual (el thread, o la llamada en
+  // curso), tapando una global, un atributo o una variable del padre que se
+  // llamen igual. Como en escribir, la traza muestra solo las re-declaraciones.
+  declararLocal(nombre, valor) {
+    if (this.memoriaLocal.hayVariable(nombre)) this.informar("Escritura", `local.${nombre} : ${valor}`);
+    this.memoriaLocal.agregarVariable(nombre, valor);
+  }
+
   informar(tipo, detalle, meta = null) {
     this.estadoGlobal.informar(
       new Estado(this.id, this.nombre, tipo, detalle, this.proximaInstruccion?.toString() || "", meta)
