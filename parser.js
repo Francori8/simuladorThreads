@@ -835,9 +835,10 @@ class Parser {
   }
 
   parseReturn() {
-    this.expect(TK.RETURN);
-    // return sin expresión es válido (retorna null)
-    if (this.check(TK.SEMICOLON) || this.check(TK.RBRACE) || this.check(TK.EOF)) {
+    const linea = this.expect(TK.RETURN).line;
+    // return sin expresión es válido (retorna null): también si lo que sigue
+    // está en otra línea, que es otra instrucción y no su valor
+    if (this.check(TK.SEMICOLON) || this.check(TK.RBRACE) || this.check(TK.EOF) || this.peek().line !== linea) {
       this.match(TK.SEMICOLON);
       return [new Return(new Literal(null))];
     }

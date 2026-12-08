@@ -249,7 +249,7 @@ process Servidor(c) {
 - Se ejecuta en runtime: cada vez que el flujo llega a esa instrucción, lanza N hilos hijos
 - Los hijos reciben un **snapshot** de la memoria local del padre al momento de ser lanzados — si el padre después modifica `req`, los hijos no lo ven
 - Los hijos pueden leer variables del padre como si fueran propias (via `_memoriaContextoPadre`)
-- Un hijo termina cuando termina su bloque, o antes: cuando su padre termina (al final de su bloque o con un `return` fuera de toda función), mueren todos sus hijos que sigan vivos, estén listos, bloqueados o durmiendo, y con ellos los nietos (ver el ejemplo "Padre mata hijos al terminar"). Uno que esperaba un semáforo, un canal, un `wait` o el lock de un monitor sale de esa cola: el permiso, el valor o el `notify` le llegan a otro. Los locks de monitor que tenía tomados quedan tomados
+- Un hijo termina cuando termina su bloque, o antes: cuando su padre termina (al final de su bloque o con un `return` fuera de toda función), mueren todos sus hijos que sigan vivos, estén listos, bloqueados o durmiendo, y con ellos los nietos (ver el ejemplo "Padre mata hijos al terminar"). Uno que esperaba un semáforo, un canal, un `wait` o el lock de un monitor sale de esa cola: el permiso, el valor o el `notify` le llegan a otro. Los locks de monitor que tenía tomados quedan tomados: es el comportamiento esperado, y si otro thread después quiere ese monitor queda esperando para siempre (deadlock), salvo que nadie más lo use
 
 #### Modelo del buffer
 
@@ -422,7 +422,7 @@ Ningún ejemplo del catálogo necesita más caminos que antes. Los muy chicos pu
 5. [x] Reporte de valores finales por variable global: `valoresPorVariable` acumula, por nombre de variable, un `Map<valor, cantidadDeCaminos>`.
 6. [x] Poda de "no bifurcar con 1 solo preparado" — natural del punto 2 (`threadPreparados().length > 1` es la condición de bifurcación). La poda que se sumó después (`#candidatosRelevantes`) fue reemplazada por DPOR + sleep sets (ver arriba).
 
-**Etapa 2 — tests de validación** (`tests/explorador.test.js`) — **completada con alcance ajustado**: 10 tests en ese momento (hoy son 45, y `npm test` corre 114 en total, ~30 s, la mayor parte explorando Lectores-Escritores):
+**Etapa 2 — tests de validación** (`tests/explorador.test.js`) — **completada con alcance ajustado**: 10 tests en ese momento (hoy son 45, y `npm test` corre 115 en total, ~45 s, la mayor parte explorando Lectores-Escritores):
 
 - [x] Determinismo de `ejecutarSecuencia([])` entre corridas repetidas.
 - [x] Forzar secuencias distintas cambia el resultado de forma predecible (pérdida de escritura vs. ejecución secuencial completa).

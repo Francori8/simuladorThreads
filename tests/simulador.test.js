@@ -1169,3 +1169,22 @@ test("un return fuera de toda función termina el thread y corta a sus hijos", (
   assert.equal(sim.mem.verValor("x"), 0);
   assert.match(sim.trazaTexto(), /Padre \| Terminado/);
 });
+
+test("un return sin valor no se lleva la línea siguiente como su valor", () => {
+  // Antes `return` seguido de `print('no')` en la línea de abajo parseaba
+  // `return print('no')`: imprimía "no" y después fallaba
+  const { consola } = correr(`
+    function f() {
+      print('antes')
+      return
+      print('no')
+    }
+    Thread(1){
+      f()
+      print('después')
+      return
+      print('no')
+    }
+  `);
+  assert.deepEqual(consola, ["antes", "después"]);
+});
