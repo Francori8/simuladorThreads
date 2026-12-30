@@ -58,6 +58,7 @@ function Int nombreFuncion(Int param1, Int param2) {
 - El tipo de retorno es opcional
 - Los parámetros pueden llevar tipo o no
 - El interleaving puede ocurrir entre instrucciones de la función
+- `return valor` va en una sola línea: un `return` solo en su línea no devuelve nada, y lo que sigue abajo es la instrucción siguiente
 - Una función se puede llamar desde más arriba de donde está declarada; llamar a una que no existe es un error de sintaxis
 - Puede ser recursiva: cada llamada tiene sus propias variables locales y sus propias instrucciones en curso
 
@@ -299,7 +300,7 @@ Ejemplos de deadlock están en la categoría **Errores**:
 ### Para v1
 
 - [x] **Verificación general** — la exploración se valida contra oráculos sin poda (`npm run validar`). De ahí salieron dos huecos de la exploración alrededor de la puerta de un monitor, y que Verificar contaba como resultados normales los caminos donde un ciclo se cortó por el límite de vueltas (Peterson y Bakery parecían fallar). Falta taggear v1
-- **Más ejemplos** — sleeping barber, Dekker, fan-out (Filósofos y Pipeline ya están en el catálogo)
+- [x] **Más ejemplos** — Dekker (Algoritmos), Barbero dormilón (Semáforos) y Fan-out y fan-in (Canales), junto a Filósofos y Pipeline
 
 ### Ideas para v1+
 
@@ -329,7 +330,7 @@ Decisión de diseño clave: **no agregar `assert` ni ninguna instrucción nueva 
 2. **Rango de valores finales de cada variable global** — el conjunto de valores distintos observados al final de la ejecución, across todos los caminos explorados, con frecuencia de cada uno (ej. "`contador` terminó en 2 el 77% de los caminos, en 1 el 23%").
 3. **Salidas de consola posibles** — si los `print` de threads distintos pueden quedar en otro orden, las salidas distintas que puede dejar la consola, cada una con un botón para reproducirla en Paso a paso (ej. "Interleaving": `rojo · azul · rojo · azul`, `azul · azul · rojo · rojo`, …).
 
-Cuando un ciclo llega al límite de vueltas, se corta y el thread sigue con lo que viene después, igual que en Ejecutar. Lo que pasa desde ahí no es lo que haría el programa sin el límite: en una espera activa (Peterson, Bakery) el thread sale de la espera y entra a la sección crítica sin permiso. Por eso Verificar avisa en cuántos caminos se cortó algún ciclo, y marca como "ciclo cortado" los valores, salidas y deadlocks que solo aparecen en esos caminos (en Peterson, `seccionCritica = 1`). En un `while (true)`, como Split mutex, se cortan todos.
+Cuando un ciclo llega al límite de vueltas, se corta y el thread sigue con lo que viene después, igual que en Ejecutar. Lo que pasa desde ahí no es lo que haría el programa sin el límite: en una espera activa (Peterson, Bakery, Dekker) el thread sale de la espera y entra a la sección crítica sin permiso. Por eso Verificar avisa en cuántos caminos se cortó algún ciclo, y marca como "ciclo cortado" los valores, salidas y deadlocks que solo aparecen en esos caminos (en Peterson, `seccionCritica = 1`). En un `while (true)`, como Split mutex, se cortan todos.
 
 #### Motor de exploración
 
@@ -371,7 +372,7 @@ Encima de eso, cuatro reducciones que no cambian lo que se encuentra:
 - Un segundo oráculo para programas medianos, donde la fuerza bruta no termina: también todos los entrelazados de micro-pasos, pero sin volver a recorrer un estado con la misma huella. No usa DPOR, ni pasos agrupados, ni esperas deshabilitadas, y su huella coincidió con la fuerza bruta en los 76 programas donde terminan los dos: 14 casos armados, 50 programas chicos y 59 más grandes generados al azar dieron exactamente lo mismo. En otros 22 ningún oráculo terminó; ahí todo lo que encontraron estaba también en el resultado de Verificar.
 - En el catálogo, donde ninguno de los dos oráculos termina: cada ejemplo, explorado con 5 órdenes al azar distintos, da exactamente los mismos deadlocks, valores finales y salidas, y contiene todo lo que encuentra la versión anterior.
 
-Los programas al azar mezclan semáforos débiles y fuertes, monitores con `wait`/`notify`/`notifyAll`, canales, `sleep`, hilos hijos que el padre corta, `print` y ciclos. Los casos armados más representativos quedaron como tests en `tests/explorador.test.js`, junto con la comparación contra la fuerza bruta en programas chicos. Los 44 ejemplos del catálogo que corren terminan la exploración completa.
+Los programas al azar mezclan semáforos débiles y fuertes, monitores con `wait`/`notify`/`notifyAll`, canales, `sleep`, hilos hijos que el padre corta, `print` y ciclos. Los casos armados más representativos quedaron como tests en `tests/explorador.test.js`, junto con la comparación contra la fuerza bruta en programas chicos. Los 47 ejemplos del catálogo que corren (los otros 4 son errores a propósito) terminan la exploración completa.
 
 **Cómo correr la validación** (carpeta `validacion/`). `npm run validar` compara explorar() contra los oráculos (`oraculos.mjs`) en los casos armados (`casos.mjs`) y en programas chicos generados al azar, con y sin hilos hijos (`generador.mjs`). Además explora varias veces cada uno con distintos órdenes al azar: una exploración completa tiene que dar siempre lo mismo, y así aparecieron los dos últimos huecos con hijos. Tarda unos 40 minutos, casi todo en los oráculos. `node validacion/validar.mjs grandes catalogo` suma los programas más grandes y el catálogo, que son más lentos; `--validar-huella` compara también los dos oráculos entre sí. Antes de cambiar la semántica del simulador, `node validacion/comparar-ejecutar.mjs` corre el catálogo en Ejecutar con la versión de HEAD y con la actual, con las mismas semillas, y avisa qué ejemplos dan distinto.
 
