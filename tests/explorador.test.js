@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import Explorador from "../explorador.js";
 import ejemplos from "../ejemplo.js";
+import { fuerzaBruta, resultadoDe } from "../validacion/oraculos.mjs";
 
 // Etapa 1, tarea 1: validar que ejecutarSecuencia([]) (sin forzar nada, toma
 // siempre el primer thread preparado) da un resultado determinista y
@@ -553,40 +554,8 @@ test("explorar() no ve salidas distintas si un solo thread imprime", () => {
 
 // --- Esperas como threads deshabilitados, secciones críticas y caché de estados ---
 
-// Todos los entrelazados de micro-pasos, sin ninguna poda: el oráculo contra el
-// que se validó explorar(). Solo termina en programas muy chicos.
-function fuerzaBruta(codigo, limite = 10, tope = 60000) {
-  const ex = new Explorador(codigo, limite);
-  const valores = {}, salidas = new Set();
-  let caminos = 0, deadlock = false;
-  const pila = [[]];
-  while (pila.length && caminos < tope) {
-    const sec = pila.pop();
-    const r = ex.ejecutarSecuencia(sec, { detenerEnBifurcacion: true });
-    if (r.bifurcacion) {
-      for (const id of r.bifurcacion.idsPreparados) pila.push([...r.bifurcacion.secuencia, id]);
-      continue;
-    }
-    caminos++;
-    if (r.deadlock) { deadlock = true; continue; }
-    for (const l of r.valoresFinales) {
-      const i = l.indexOf(": ");
-      (valores[l.slice(0, i)] ??= new Set()).add(l.slice(i + 2));
-    }
-    salidas.add(r.salida);
-  }
-  return { completo: pila.length === 0, deadlock, valores, salidas };
-}
-
-// Lo que reporta explorar(), en la misma forma que fuerzaBruta
-function resultadoDe(r) {
-  return {
-    deadlock: r.deadlocks.length > 0,
-    valores: Object.fromEntries(Object.entries(r.valoresPorVariable).map(([k, m]) => [k, new Set(m.keys())])),
-    salidas: new Set(r.salidasConsola.keys()),
-  };
-}
-
+// Los oráculos (todos los entrelazados de micro-pasos, sin ninguna poda) y
+// lo que reporta explorar() en la misma forma están en validacion/oraculos.mjs
 const ordenado = (conjuntos) => Object.fromEntries(Object.entries(conjuntos).map(([k, s]) => [k, [...s].sort()]));
 
 // Math.random con semilla: el primer intento en cada punto de elección es al

@@ -371,6 +371,8 @@ Encima de eso, cuatro reducciones que no cambian lo que se encuentra:
 
 Los programas al azar mezclan semáforos débiles y fuertes, monitores con `wait`/`notify`/`notifyAll`, canales, `sleep`, hilos hijos que el padre corta, `print` y ciclos. Los casos armados más representativos quedaron como tests en `tests/explorador.test.js`, junto con la comparación contra la fuerza bruta en programas chicos. Los 44 ejemplos del catálogo que corren terminan la exploración completa.
 
+**Cómo correr la validación** (carpeta `validacion/`). `npm run validar` compara explorar() contra los oráculos (`oraculos.mjs`) en los casos armados (`casos.mjs`) y en programas chicos generados al azar, con y sin hilos hijos (`generador.mjs`). Además explora varias veces cada uno con distintos órdenes al azar: una exploración completa tiene que dar siempre lo mismo, y así aparecieron los dos últimos huecos con hijos. Tarda unos 40 minutos, casi todo en los oráculos. `node validacion/validar.mjs grandes catalogo` suma los programas más grandes y el catálogo, que son más lentos; `--validar-huella` compara también los dos oráculos entre sí. Antes de cambiar la semántica del simulador, `node validacion/comparar-ejecutar.mjs` corre el catálogo en Ejecutar con la versión de HEAD y con la actual, con las mismas semillas, y avisa qué ejemplos dan distinto.
+
 **Resultados** (ejecuciones que llegan al final, para una exploración completa; los tiempos son de Node en una PC de escritorio):
 
 | Programa | Todos los órdenes | Poda anterior | DPOR + sleep sets | Con esperas, pasos agrupados y caché |
@@ -508,5 +510,6 @@ Hay tres modos de ejecución, cada uno con su propio worker:
 | `huella.js` | Huella (hash) de un estado de la ejecución, para la caché del Explorador |
 | `compartir.js` | Links para compartir: guarda el código (comprimido si el navegador puede) en el hash de la URL y lo lee al abrirla |
 | `tour.js` / `tour.css` | Tour guiado genérico (los pasos de cada tour están en `script.js`) |
+| `validacion/` | Validación del Explorador contra oráculos sin poda (`npm run validar`), y comparación de Ejecutar entre dos versiones (`comparar-ejecutar.mjs`) |
 | `ejemplo.js` | Ejemplos precargados por categoría |
 | `errores.js` | Clase ErrorSimulador para errores de parse y runtime |
