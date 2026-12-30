@@ -299,7 +299,7 @@ Ejemplos de deadlock están en la categoría **Errores**:
 
 ### Para v1
 
-- [x] **Verificación general** — la exploración se valida contra oráculos sin poda (`npm run validar`). De ahí salieron dos huecos de la exploración alrededor de la puerta de un monitor, y que Verificar contaba como resultados normales los caminos donde un ciclo se cortó por el límite de vueltas (Peterson y Bakery parecían fallar). Falta taggear v1
+- [x] **Verificación general** — la exploración se valida contra oráculos sin poda (`npm run validar`) y la interfaz en Chrome (`node validacion/navegador.mjs`). De ahí salieron dos huecos de la exploración alrededor de la puerta de un monitor, y que Verificar contaba como resultados normales los caminos donde un ciclo se cortó por el límite de vueltas (Peterson y Bakery parecían fallar). Falta taggear v1
 - [x] **Más ejemplos** — Dekker (Algoritmos), Barbero dormilón (Semáforos) y Fan-out y fan-in (Canales), junto a Filósofos y Pipeline
 
 ### Ideas para v1+
@@ -307,7 +307,7 @@ Ejemplos de deadlock están en la categoría **Errores**:
 - [x] **Web Worker** — implementado en `simulador.worker.js`, mueve la ejecución completa fuera del main thread
 - [x] **Traza paso a paso** — implementado en `pasoapaso.js` + `pasoapaso.worker.js`, con modo Auto, Manual (elegís qué thread avanza) y "← Anterior" para volver un paso
 
-- **Otras formas de visualización** — línea de tiempo estilo Gantt, vista de memoria compartida en tiempo real
+- [x] **Línea de tiempo** — estilo Gantt, en Ejecutar y en Paso a paso (`lineaTiempo.js`): una fila por thread y una columna por paso de la traza, con cuándo corrió cada uno y cuándo estuvo listo, bloqueado o durmiendo. Pasando el mouse se ve el paso, y un clic lo encuentra en la traza. La memoria compartida en tiempo real ya estaba: en Paso a paso las variables globales se actualizan en cada paso y se resaltan cuando cambian
 
 - [x] **Muerte de hijos al morir el padre** — si un proceso padre termina, corta a los threads hijos que lanzó dinámicamente, en cualquier estado (`terminarHilosHijos` en `estadoGlobal.js`)
 
@@ -428,7 +428,7 @@ Ningún ejemplo del catálogo necesita más caminos que antes. Los muy chicos pu
 5. [x] Reporte de valores finales por variable global: `valoresPorVariable` acumula, por nombre de variable, un `Map<valor, cantidadDeCaminos>`.
 6. [x] Poda de "no bifurcar con 1 solo preparado" — natural del punto 2 (`threadPreparados().length > 1` es la condición de bifurcación). La poda que se sumó después (`#candidatosRelevantes`) fue reemplazada por DPOR + sleep sets (ver arriba).
 
-**Etapa 2 — tests de validación** (`tests/explorador.test.js`) — **completada con alcance ajustado**: 10 tests en ese momento (hoy son 48, y `npm test` corre 118 en total, ~45 s, la mayor parte explorando Lectores-Escritores):
+**Etapa 2 — tests de validación** (`tests/explorador.test.js`) — **completada con alcance ajustado**: 10 tests en ese momento (hoy son 48, y `npm test` corre 120 en total, ~45 s, la mayor parte explorando Lectores-Escritores):
 
 - [x] Determinismo de `ejecutarSecuencia([])` entre corridas repetidas.
 - [x] Forzar secuencias distintas cambia el resultado de forma predecible (pérdida de escritura vs. ejecución secuencial completa).
@@ -507,6 +507,7 @@ Hay tres modos de ejecución, cada uno con su propio worker:
 | `monitor.js` | Clases `Monitor`, `InstanciaMonitor` y `VariableCondicion` |
 | `canal.js` | Clases `Canal` y `Request` para comunicación por mensajes |
 | `traza.js` | Arma en el DOM las entradas de la traza (con `textContent`), para Ejecutar/Comparar y Paso a paso |
+| `lineaTiempo.js` | Línea de tiempo estilo Gantt de una ejecución (una fila por thread, una columna por paso), para Ejecutar y Paso a paso |
 | `verificar.js` | Modo Verificar desde la UI: arranca `explorador.worker.js`, muestra el progreso y el resultado, y reproduce un camino en Paso a paso |
 | `explorador.js` | Exploración exhaustiva de entrelazados (DPOR + sleep sets, con caché de estados) |
 | `explorador.worker.js` | Web Worker que corre `Explorador.explorar()` y reporta progreso |
@@ -514,6 +515,6 @@ Hay tres modos de ejecución, cada uno con su propio worker:
 | `huella.js` | Huella (hash) de un estado de la ejecución, para la caché del Explorador |
 | `compartir.js` | Links para compartir: guarda el código (comprimido si el navegador puede) en el hash de la URL y lo lee al abrirla |
 | `tour.js` / `tour.css` | Tour guiado genérico (los pasos de cada tour están en `script.js`) |
-| `validacion/` | Validación del Explorador contra oráculos sin poda (`npm run validar`), y comparación de Ejecutar entre dos versiones (`comparar-ejecutar.mjs`) |
+| `validacion/` | Validación del Explorador contra oráculos sin poda (`npm run validar`), comparación de Ejecutar entre dos versiones (`comparar-ejecutar.mjs`) y prueba de la interfaz en Chrome headless (`navegador.mjs`) |
 | `ejemplo.js` | Ejemplos precargados por categoría |
 | `errores.js` | Clase ErrorSimulador para errores de parse y runtime |

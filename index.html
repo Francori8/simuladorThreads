@@ -76,6 +76,8 @@ Thread(2){
           <label for="chk-vista-variables">Variables</label>
           <input type="checkbox" id="chk-vista-consola" checked />
           <label for="chk-vista-consola">Consola</label>
+          <input type="checkbox" id="chk-vista-linea-tiempo" checked />
+          <label for="chk-vista-linea-tiempo">Línea de tiempo</label>
           <input type="checkbox" id="chk-vista-traza" checked />
           <label for="chk-vista-traza">Traza</label>
         </div>
@@ -89,6 +91,10 @@ Thread(2){
               <h2 class="subtitulo">Consola</h2>
               <div id="consola"></div>
             </div>
+          </div>
+          <div id="seccion-linea-tiempo">
+            <h2 class="subtitulo">Línea de tiempo</h2>
+            <div id="linea-tiempo" hidden></div>
           </div>
           <div id="seccion-traza">
             <div class="subtitulo-fila">
@@ -120,6 +126,8 @@ Thread(2){
           <div id="pap-consola"></div>
         </div>
         <div id="pap-derecha">
+          <h2 class="subtitulo">Línea de tiempo</h2>
+          <div id="pap-linea-tiempo" hidden></div>
           <h2 class="subtitulo">Traza</h2>
           <div id="pap-traza"></div>
         </div>

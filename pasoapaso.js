@@ -1,4 +1,5 @@
-import { crearElementoTraza } from "./traza.js";
+import { crearElementoTraza, resaltarPasoTraza } from "./traza.js";
+import { crearLineaTiempo } from "./lineaTiempo.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -35,6 +36,7 @@ export function iniciarModoStepByStep(codigo, limiteRepeticiones, probabilidad, 
   $("pap-variables").innerHTML = "";
   $("pap-consola").innerHTML  = "";
   $("pap-traza").innerHTML    = "";
+  lineaTiempo().vaciar();
   $("pap-contador").textContent = "Paso 0";
   setControles("iniciando");
 
@@ -197,6 +199,7 @@ function onRetroceso({ modo, numeroPaso, pasos, threads, variables, consolaLines
   const traza = $("pap-traza");
   traza.replaceChildren(...pasos.map(crearElementoTraza));
   traza.scrollTop = traza.scrollHeight;
+  lineaTiempo().render(pasos);
   $("pap-threads").replaceChildren(); // los threads creados después del paso al que se volvió no existen todavía
   renderThreads(threads, pasos.at(-1)?.threadId ?? null);
   renderVariables(variables);
@@ -221,6 +224,7 @@ function reiniciar() {
     $("pap-variables").innerHTML = "";
     $("pap-consola").innerHTML   = "";
     $("pap-traza").innerHTML     = "";
+    lineaTiempo().vaciar();
     $("pap-contador").textContent = "Paso 0";
     setControles("iniciando");
 
@@ -314,7 +318,18 @@ function renderConsola(lines) {
   }
 }
 
+// La línea de tiempo de Paso a paso (ver lineaTiempo.js): se crea la primera
+// vez que hace falta. Un clic en una columna lleva la traza a ese paso.
+let lineaTiempoPap = null;
+function lineaTiempo() {
+  lineaTiempoPap ??= crearLineaTiempo($("pap-linea-tiempo"), {
+    alElegirPaso: (i) => resaltarPasoTraza($("pap-traza"), i),
+  });
+  return lineaTiempoPap;
+}
+
 function agregarPasoTraza(paso) {
+  lineaTiempo().agregar(paso);
   const traza = $("pap-traza");
   const div = crearElementoTraza(paso);
   div.classList.add("pap-paso-nuevo");

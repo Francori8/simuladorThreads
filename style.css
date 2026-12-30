@@ -422,6 +422,123 @@ main[hidden] {
   min-height: 0;
 }
 
+/* ── Línea de tiempo (lineaTiempo.js) ───────────────────────────────── */
+
+#seccion-linea-tiempo {
+  flex-shrink: 0;
+  max-height: 35%;
+  overflow-y: auto;
+}
+
+#seccion-linea-tiempo[hidden] {
+  display: none;
+}
+
+.linea-tiempo[hidden] {
+  display: none;
+}
+
+.linea-tiempo-cuerpo {
+  position: relative;
+  display: flex;
+  background: var(--color-fondo-3);
+  border: 1.5px solid #3a3f4b;
+  border-radius: var(--radio);
+  padding: 6px 0;
+}
+
+.linea-tiempo-etiquetas {
+  flex-shrink: 0;
+  max-width: 130px;
+  padding: 0 8px;
+  border-right: 1px solid #3a3f4b;
+}
+
+.linea-tiempo-etiqueta {
+  height: 18px;
+  line-height: 18px;
+  font-family: "Fira Mono", monospace;
+  font-size: 0.72rem;
+  color: #b2bec3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.linea-tiempo-scroll {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  padding: 0 6px;
+}
+
+.linea-tiempo-scroll canvas {
+  display: block;
+  cursor: pointer;
+}
+
+.linea-tiempo-globo {
+  position: absolute;
+  z-index: 5;
+  max-width: 360px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--color-fondo-2);
+  border: 1px solid #3a3f4b;
+  color: var(--color-texto);
+  font-family: "Fira Mono", monospace;
+  font-size: 0.75rem;
+  pointer-events: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.linea-tiempo-leyenda {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 4px;
+  font-size: 0.72rem;
+  color: #b2bec3;
+}
+
+.linea-tiempo-muestra::before {
+  content: "";
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 4px;
+  border-radius: 2px;
+  vertical-align: -1px;
+}
+
+.linea-tiempo-corre::before { background: var(--color-verde); }
+.linea-tiempo-listo::before { background: rgba(255, 255, 255, 0.15); height: 4px; vertical-align: 2px; }
+.linea-tiempo-bloqueado::before { background: var(--color-rojo); opacity: 0.6; }
+.linea-tiempo-durmiendo::before { background: var(--color-azul); opacity: 0.6; }
+
+.linea-tiempo-ayuda {
+  margin-left: auto;
+  opacity: 0.8;
+}
+
+#pap-linea-tiempo {
+  flex-shrink: 0;
+  max-height: 30%;
+  overflow-y: auto;
+}
+
+.elementoTraza-resaltado {
+  animation: resaltar-paso 1.6s ease-out;
+}
+
+@keyframes resaltar-paso {
+  0%, 40% { box-shadow: 0 0 0 2px var(--color-amarillo); }
+  100% { box-shadow: 0 0 0 2px transparent; }
+}
+
 #seccion-traza {
   flex: 1;
   min-height: 0;

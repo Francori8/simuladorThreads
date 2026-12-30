@@ -3,7 +3,8 @@ import { iniciarModoStepByStep, cerrarModoStepByStep } from "./pasoapaso.js";
 import { iniciarVerificacion, cancelarVerificacion } from "./verificar.js";
 import { iniciarTour } from "./tour.js";
 import { generarLinkCompartir, leerCodigoDesdeUrl } from "./compartir.js";
-import { renderTraza } from "./traza.js";
+import { renderTraza, resaltarPasoTraza } from "./traza.js";
+import { crearLineaTiempo } from "./lineaTiempo.js";
 
 const PASOS_TOUR = [
   {
@@ -63,8 +64,14 @@ const PASOS_TOUR = [
   {
     selector: "#panel-vistas-switch",
     titulo: "Paneles",
-    texto: "Elegí qué paneles ver: las variables globales, la consola y la traza de ejecución.",
+    texto: "Elegí qué paneles ver: las variables globales, la consola, la línea de tiempo y la traza de ejecución.",
     posicion: "bottom",
+  },
+  {
+    selector: "#seccion-linea-tiempo",
+    titulo: "Línea de tiempo",
+    texto: "Después de ejecutar, una fila por thread muestra en qué pasos corrió y cuándo estuvo bloqueado o durmiendo. Pasá el mouse para ver cada paso, y hacé clic para encontrarlo en la traza.",
+    posicion: "left",
   },
 ];
 
@@ -185,6 +192,7 @@ function cargar() {
   const vistas = [
     { chk: $("#chk-vista-variables"), seccion: $("#seccion-variables") },
     { chk: $("#chk-vista-consola"),   seccion: $("#seccion-consola") },
+    { chk: $("#chk-vista-linea-tiempo"), seccion: $("#seccion-linea-tiempo") },
     { chk: $("#chk-vista-traza"),     seccion: $("#seccion-traza") },
   ];
   const panelSalida = $("#panel-salida");
@@ -312,6 +320,7 @@ function ejecutarYRenderizar({
   elVariables,
   elConsola,
   elTraza,
+  lineaTiempo = null, // la de Ejecutar (ver lineaTiempo.js); Comparar no tiene
   onError,
   onFinOk,
   onFinalizar, // se llama siempre al terminar (éxito o error), antes que onError/onFinOk
@@ -325,6 +334,7 @@ function ejecutarYRenderizar({
       elConsola.innerHTML += `<p>${escaparHtml(msg)}</p>`;
     });
 
+    lineaTiempo?.render(data.traza ?? []);
     if (!data.ok) {
       renderTraza(elTraza, data.traza ?? []);
       onError(data.error);
@@ -345,6 +355,11 @@ function ejecutarYRenderizar({
   return worker;
 }
 
+// La línea de tiempo de Ejecutar: un clic en una columna lleva la traza a ese paso
+const lineaTiempoEjecutar = crearLineaTiempo($("#linea-tiempo"), {
+  alElegirPaso: (i) => resaltarPasoTraza($("#traza"), i),
+});
+
 function ejecutarCodigo() {
   if (workerActual) {
     workerActual.terminate();
@@ -356,6 +371,7 @@ function ejecutarCodigo() {
   consolaEl.innerHTML = "";
   $("#traza").innerHTML = "";
   $("#variables").innerHTML = "";
+  lineaTiempoEjecutar.vaciar();
   $("#btn-copiar-traza").hidden = true;
   $("#panel-verificar").hidden = true;
   $("#cancelar").hidden = false;
@@ -368,6 +384,7 @@ function ejecutarCodigo() {
     elVariables:        $("#variables"),
     elConsola:          consolaEl,
     elTraza:            $("#traza"),
+    lineaTiempo:        lineaTiempoEjecutar,
     onFinalizar: () => {
       workerActual = null;
       $("#cancelar").hidden = true;

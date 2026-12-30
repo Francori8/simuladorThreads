@@ -25,6 +25,16 @@ export function crearElementoTraza({ threadLabel, instruccion, operacion, desarr
   return elemento;
 }
 
+// Lleva la traza al paso `i` (desde la línea de tiempo) y lo resalta un momento.
+export function resaltarPasoTraza(contenedor, i) {
+  const elemento = contenedor.children[i];
+  if (!elemento) return;
+  elemento.scrollIntoView({ block: "center", behavior: "smooth" });
+  elemento.classList.remove("elementoTraza-resaltado");
+  void elemento.offsetWidth; // reinicia la animación si ya estaba resaltado
+  elemento.classList.add("elementoTraza-resaltado");
+}
+
 export function renderTraza(contenedor, traza) {
   const fragmento = document.createDocumentFragment();
   for (const paso of traza) fragmento.appendChild(crearElementoTraza(paso));
