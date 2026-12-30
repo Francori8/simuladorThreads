@@ -278,18 +278,20 @@ export default class Explorador {
   // donde el orden puede importar, y los estados a los que se llega por
   // caminos distintos se parecen más (ver la caché en explorar).
   //  - Un micro-paso sin accesos compartidos (variables locales, cuentas,
-  //    llamadas) no choca con nada: da igual cuándo pase.
+  //    llamadas) no choca con nada: da igual cuándo pase. En un hilo hijo,
+  //    cada paso lee su propia vida (ver Hilo.ejecutarPaso), pero si no toca
+  //    nada más da igual que el padre lo corte antes o después de él.
   //  - Los accesos a lo que protege un lock que el thread tiene (atributos y
   //    variables de condición de un monitor en cuyo método está) tampoco:
   //    nadie más puede tocarlos hasta que lo suelte. Es la reducción de
   //    Lipton: toda la sección crítica puede correr de una vez. El paso
   //    termina cuando lo suelta o hace algo no protegido (un print, una
-  //    global). Un hilo hijo nunca agrupa: cada paso suyo lee su propia vida
-  //    (ver Hilo.ejecutarPaso), que no protege ningún lock, y así el padre
-  //    puede terminar a mitad de la sección (el hijo muere con el lock tomado
-  //    y los atributos a medio cambiar). Tampoco se agrupan los atributos de
-  //    un monitor que alguien lee sin su lock (al pasarlo a texto,
-  //    `noProtegidos`): ese puede ver la sección a medias.
+  //    global). Un hilo hijo no agrupa su sección: la lectura de su vida no
+  //    la protege ningún lock, y así el padre puede terminar a mitad de la
+  //    sección (el hijo muere con el lock tomado y los atributos a medio
+  //    cambiar). Tampoco se agrupan los atributos de un monitor que alguien
+  //    lee sin su lock (al pasarlo a texto, `noProtegidos`): ese puede ver la
+  //    sección a medias.
   // Y nunca sigue si habilitó o cortó a otro thread, o si ya no está
   // habilitado. Ni antes de tomar un segundo lock: entre tener uno y pedir
   // otro tiene que poder correr otro thread, o se pierde la espera circular
@@ -300,7 +302,7 @@ export default class Explorador {
     const hilo = estadoGlobal.threads[micro.hilo];
     const proximoLock = hilo.proximaInstruccion?.monitorQueToma?.(hilo);
     if (proximoLock && proximoLock.lock !== hilo && hilo.monitoresTomados().length > 0) return false;
-    if (micro.accesos.length === 0) return true;
+    if (micro.accesos.every(a => a.base === hilo.idRecurso && !a.escritura)) return true;
     const protegidos = new Set(hilo.monitoresTomados().flatMap(m => m.recursosProtegidos()));
     return micro.accesos.every(a => protegidos.has(a.base) && !noProtegidos.has(a.base));
   }
