@@ -298,7 +298,7 @@ Ejemplos de deadlock están en la categoría **Errores**:
 
 ### Para v1
 
-- **Verificación general** — correr todos los ejemplos y asegurarse que todo ande antes de taggear v1
+- [x] **Verificación general** — la exploración se valida contra oráculos sin poda (`npm run validar`). De ahí salieron dos huecos de la exploración alrededor de la puerta de un monitor, y que Verificar contaba como resultados normales los caminos donde un ciclo se cortó por el límite de vueltas (Peterson y Bakery parecían fallar). Falta taggear v1
 - **Más ejemplos** — sleeping barber, Dekker, fan-out (Filósofos y Pipeline ya están en el catálogo)
 
 ### Ideas para v1+
@@ -328,6 +328,8 @@ Decisión de diseño clave: **no agregar `assert` ni ninguna instrucción nueva 
 1. **Deadlocks** — ¿existe algún camino que termine en deadlock? Si sí, guarda la secuencia exacta para poder cargarla en Paso a paso.
 2. **Rango de valores finales de cada variable global** — el conjunto de valores distintos observados al final de la ejecución, across todos los caminos explorados, con frecuencia de cada uno (ej. "`contador` terminó en 2 el 77% de los caminos, en 1 el 23%").
 3. **Salidas de consola posibles** — si los `print` de threads distintos pueden quedar en otro orden, las salidas distintas que puede dejar la consola, cada una con un botón para reproducirla en Paso a paso (ej. "Interleaving": `rojo · azul · rojo · azul`, `azul · azul · rojo · rojo`, …).
+
+Cuando un ciclo llega al límite de vueltas, se corta y el thread sigue con lo que viene después, igual que en Ejecutar. Lo que pasa desde ahí no es lo que haría el programa sin el límite: en una espera activa (Peterson, Bakery) el thread sale de la espera y entra a la sección crítica sin permiso. Por eso Verificar avisa en cuántos caminos se cortó algún ciclo, y marca como "ciclo cortado" los valores, salidas y deadlocks que solo aparecen en esos caminos (en Peterson, `seccionCritica = 1`). En un `while (true)`, como Split mutex, se cortan todos.
 
 #### Motor de exploración
 
@@ -425,7 +427,7 @@ Ningún ejemplo del catálogo necesita más caminos que antes. Los muy chicos pu
 5. [x] Reporte de valores finales por variable global: `valoresPorVariable` acumula, por nombre de variable, un `Map<valor, cantidadDeCaminos>`.
 6. [x] Poda de "no bifurcar con 1 solo preparado" — natural del punto 2 (`threadPreparados().length > 1` es la condición de bifurcación). La poda que se sumó después (`#candidatosRelevantes`) fue reemplazada por DPOR + sleep sets (ver arriba).
 
-**Etapa 2 — tests de validación** (`tests/explorador.test.js`) — **completada con alcance ajustado**: 10 tests en ese momento (hoy son 47, y `npm test` corre 117 en total, ~45 s, la mayor parte explorando Lectores-Escritores):
+**Etapa 2 — tests de validación** (`tests/explorador.test.js`) — **completada con alcance ajustado**: 10 tests en ese momento (hoy son 48, y `npm test` corre 118 en total, ~45 s, la mayor parte explorando Lectores-Escritores):
 
 - [x] Determinismo de `ejecutarSecuencia([])` entre corridas repetidas.
 - [x] Forzar secuencias distintas cambia el resultado de forma predecible (pérdida de escritura vs. ejecución secuencial completa).

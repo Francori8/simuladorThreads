@@ -126,6 +126,48 @@ Thread(1, 'C'){
   x = x * 10 + v
 }`,
 
+  // Con límite 3, las esperas activas llegan al límite: el thread sale del
+  // ciclo y entra sin permiso. seccionCritica = 1 solo pasa así
+  esperaActivaPeterson: `
+global Bool flag0 = false
+global Bool flag1 = false
+global Int turno = 0
+global Int seccionCritica = 0
+Thread(1, 'T0'){
+  flag0 = true
+  turno = 1
+  while (flag1 == true && turno == 1) {
+  }
+  seccionCritica = seccionCritica + 1
+  flag0 = false
+}
+Thread(1, 'T1'){
+  flag1 = true
+  turno = 0
+  while (flag0 == true && turno == 0) {
+  }
+  seccionCritica = seccionCritica + 1
+  flag1 = false
+}`,
+  // Todos los caminos cortan el while(true)
+  whileTrue: `
+global Semaphore a = new Semaphore(1)
+global Semaphore b = new Semaphore(0)
+Thread(1, 'A'){
+  while (true) {
+    a.acquire()
+    print('A')
+    b.release()
+  }
+}
+Thread(1, 'B'){
+  while (true) {
+    b.acquire()
+    print('B')
+    a.release()
+  }
+}`,
+
   // --- Monitores
   notifyPerdido: `
 monitor M {

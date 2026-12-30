@@ -104,8 +104,9 @@ function estabilidad() {
     for (let semilla = 1; semilla <= repeticiones && !truncado; semilla++) {
       const r = conSemilla(semilla, () => new Explorador(codigo, 3).explorar({ maxCaminos: 20000 }));
       if (r.truncado) { truncado = true; break; }
-      const { deadlock, valores, salidas } = resultadoDe(r);
-      const firma = JSON.stringify([deadlock, Object.entries(valores).map(([k, s]) => [k, [...s].sort()]).sort(), [...salidas].sort()]);
+      const { deadlock, valores, salidas, sinCorte } = resultadoDe(r);
+      const ordenar = (d, v, s) => [d, Object.entries(v).map(([k, x]) => [k, [...x].sort()]).sort(), [...s].sort()];
+      const firma = JSON.stringify([ordenar(deadlock, valores, salidas), ordenar(sinCorte.deadlock, sinCorte.valores, sinCorte.salidas)]);
       if (!firmas.has(firma)) firmas.set(firma, []);
       firmas.get(firma).push(semilla);
     }

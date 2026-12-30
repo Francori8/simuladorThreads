@@ -26,7 +26,10 @@ const IGNORADOS = new Set([
 // los de las memorias de cada llamada (se crea una por llamada, así que su id
 // depende del orden en que llamaron los threads), que no son un recurso
 // compartido: el de la memoria de una instancia entra desde la instancia.
-export function huella(threads, memoriaGlobal, lineasConsola) {
+// `cicloCortado`: si algún ciclo ya llegó al límite de vueltas. No está en
+// los threads (es del scheduler), pero el Explorador separa lo que encuentra
+// después de un ciclo cortado (ver Explorador.explorar).
+export function huella(threads, memoriaGlobal, lineasConsola, cicloCortado = false) {
   const h = new Hash();
   const vistos = new Map();
   const visitar = (v) => {
@@ -61,6 +64,7 @@ export function huella(threads, memoriaGlobal, lineasConsola) {
   visitar(threads);
   visitar(memoriaGlobal);
   visitar(lineasConsola);
+  visitar(cicloCortado);
   return h.valor();
 }
 

@@ -121,7 +121,7 @@ export default class Explorador {
     const threads = parsear(this.codigo, mem, consolaVirtual, this.limiteRepeticiones);
     const estadoGlobal = new EstadoGlobal(threads);
     estadoGlobal.usarReglasDeterministas();
-    const huellaActual = () => huella(estadoGlobal.threads, mem, consolaVirtual.lines);
+    const huellaActual = () => huella(estadoGlobal.threads, mem, consolaVirtual.lines, estadoGlobal.finalizacion === "limite");
 
     const generador = estadoGlobal.resolverGen();
     const eventos = [];
@@ -192,7 +192,8 @@ export default class Explorador {
         throw e;
       }
     }
-    return { eventos, deadlock, cortada, valoresFinales: mem.mostrarMemoria(), salida: consolaVirtual.lines.join("\n") };
+    // cicloCortado: algún ciclo llegó al límite de vueltas y se cortó (ver explorar)
+    return { eventos, deadlock, cortada, cicloCortado: estadoGlobal.finalizacion === "limite", valoresFinales: mem.mostrarMemoria(), salida: consolaVirtual.lines.join("\n") };
   }
 
   // Los threads preparados se separan en habilitados y los que esperan: un
@@ -382,8 +383,17 @@ export default class Explorador {
   //   - valoresPorVariable: { nombreVar: Map<valorString, cantidadDeCaminos> }
   //   - caminoPorValor: { nombreVar: Map<valorString, secuencia> }, un camino
   //     que termina con cada valor, también para reproducirlo en Paso a paso
-  //   - salidasConsola: Map<salida, { cantidad, secuencia }>: lo que pudo quedar
-  //     impreso en la consola (las líneas unidas con "\n"), con un camino para cada una
+  //   - salidasConsola: Map<salida, { cantidad, secuencia, cicloCortado }>: lo
+  //     que pudo quedar impreso en la consola (las líneas unidas con "\n"), con
+  //     un camino para cada una
+  //   - caminosConCicloCortado y valoresConCicloCortado: { nombreVar:
+  //     Set<valorString> }. Cuando un ciclo llega al límite de vueltas se corta
+  //     y el thread sigue con lo de después, como en Ejecutar: lo que pasa
+  //     desde ahí no es lo que haría el programa sin el límite (en una espera
+  //     activa, como en Peterson, entra a la sección crítica sin permiso). Los
+  //     deadlocks y salidas que solo aparecen en caminos así llevan
+  //     `cicloCortado`, y los valores van en valoresConCicloCortado. Para
+  //     reproducir, se prefiere un camino sin ciclo cortado.
   explorar({ maxCaminos = 100000, maxProfundidad = 500, onProgreso = null } = {}) {
     const resultado = {
       caminosExplorados: 0,
@@ -392,7 +402,11 @@ export default class Explorador {
       valoresPorVariable: {},
       caminoPorValor: {},
       salidasConsola: new Map(),
+      caminosConCicloCortado: 0,
+      valoresConCicloCortado: {},
     };
+    const valoresSinCorte = {}; // nombreVar -> valores vistos en algún camino sin ciclo cortado
+    const caminoConCorte = new Set(); // "nombre\0valor" cuyo camino guardado cortó un ciclo
     let corridas = 0;
     let ultimoAviso = Date.now();
 
@@ -406,12 +420,13 @@ export default class Explorador {
 
     const registrar = (r) => {
       resultado.caminosExplorados++;
+      if (r.cicloCortado && !r.cortada) resultado.caminosConCicloCortado++;
       // Un id de thread por micro-paso, como lo reproduce ejecutarSecuencia
       const secuencia = () => r.eventos.flatMap(e => Array(e.pasos).fill(e.hilo));
       if (r.cortada) {
         resultado.truncado = true;
       } else if (r.deadlock) {
-        resultado.deadlocks.push({ secuencia: secuencia(), mensaje: r.deadlock });
+        resultado.deadlocks.push({ secuencia: secuencia(), mensaje: r.deadlock, cicloCortado: r.cicloCortado });
       } else {
         for (const linea of r.valoresFinales) {
           const separador = linea.indexOf(": ");
@@ -420,17 +435,27 @@ export default class Explorador {
           if (!resultado.valoresPorVariable[nombre]) {
             resultado.valoresPorVariable[nombre] = new Map();
             resultado.caminoPorValor[nombre] = new Map();
+            valoresSinCorte[nombre] = new Set();
           }
           const mapa = resultado.valoresPorVariable[nombre];
           mapa.set(valor, (mapa.get(valor) ?? 0) + 1);
-          // El primer camino que terminó con este valor, para mostrarlo en Paso a paso
-          if (!resultado.caminoPorValor[nombre].has(valor)) {
+          if (!r.cicloCortado) valoresSinCorte[nombre].add(valor);
+          // Un camino que terminó con este valor, para mostrarlo en Paso a paso:
+          // el primero, o el primero sin ciclo cortado si aparece después
+          const clave = `${nombre}\0${valor}`;
+          if (!resultado.caminoPorValor[nombre].has(valor) || (caminoConCorte.has(clave) && !r.cicloCortado)) {
             resultado.caminoPorValor[nombre].set(valor, secuencia());
+            if (r.cicloCortado) caminoConCorte.add(clave);
+            else caminoConCorte.delete(clave);
           }
         }
         const salida = resultado.salidasConsola.get(r.salida);
-        if (salida) salida.cantidad++;
-        else resultado.salidasConsola.set(r.salida, { cantidad: 1, secuencia: secuencia() });
+        if (!salida) {
+          resultado.salidasConsola.set(r.salida, { cantidad: 1, secuencia: secuencia(), cicloCortado: r.cicloCortado });
+        } else {
+          salida.cantidad++;
+          if (salida.cicloCortado && !r.cicloCortado) Object.assign(salida, { secuencia: secuencia(), cicloCortado: false });
+        }
       }
     };
 
@@ -554,6 +579,10 @@ export default class Explorador {
       nodos[k].elegido = siguiente;
       nodos.length = k + 1;
       prefijo = nodos.map(n => n.elegido);
+    }
+    for (const [nombre, mapa] of Object.entries(resultado.valoresPorVariable)) {
+      const solo = [...mapa.keys()].filter(v => !valoresSinCorte[nombre].has(v));
+      if (solo.length) resultado.valoresConCicloCortado[nombre] = new Set(solo);
     }
     return resultado;
   }

@@ -330,7 +330,7 @@ export default [
           "\tticket[id] = 0",
           "}",
         ].join("\n"),
-        razon: "Algoritmo de Bakery (Lamport): exclusión mutua sin semáforos",
+        razon: "Algoritmo de Bakery (Lamport): exclusión mutua sin semáforos. Las esperas son ciclos: si uno llega al límite de vueltas se corta y el thread entra igual (Verificar lo marca como \"ciclo cortado\")",
       },
       {
         id: "a2",
@@ -359,7 +359,7 @@ export default [
           "\tflag1 = false",
           "}",
         ].join("\n"),
-        razon: "Algoritmo de Peterson: exclusión mutua para 2 threads sin semáforos — seccionCritica siempre termina en 2, nunca hay dos threads adentro a la vez",
+        razon: "Algoritmo de Peterson: exclusión mutua para 2 threads sin semáforos — seccionCritica siempre termina en 2, nunca hay dos threads adentro a la vez. Si una espera llega al límite de vueltas se corta y el thread entra igual: Verificar marca ese 1 como \"ciclo cortado\"",
       },
       {
         id: "a3",

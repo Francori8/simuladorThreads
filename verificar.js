@@ -87,6 +87,8 @@ function agregarCerrar(panel) {
 
 function renderResultado(panel, data) {
   const { caminosExplorados, truncado, deadlocks, valoresPorVariable, caminoPorValor, salidasConsola } = data;
+  const { caminosConCicloCortado = 0, valoresConCicloCortado = {} } = data;
+  const conCorte = (nombre, valor) => valoresConCicloCortado[nombre]?.includes(valor) ?? false;
   const huboDeadlock = deadlocks.length > 0;
   const huboVariacion = Object.values(valoresPorVariable).some(vals => vals.length > 1);
   const salidasDistintas = salidasConsola.length > 1;
@@ -96,9 +98,19 @@ function renderResultado(panel, data) {
     `${caminosExplorados.toLocaleString("es")} camino${caminosExplorados === 1 ? "" : "s"} explorado${caminosExplorados === 1 ? "" : "s"}` +
     (truncado ? " (exploración parcial — se alcanzó el límite, no es una garantía exhaustiva)" : " (exploración completa)")
   );
+  // Un ciclo que llega al límite de vueltas se corta y el thread sigue con lo
+  // de después: en una espera activa (Peterson, Bakery), entra a la sección
+  // crítica sin permiso. Lo que solo pasa así no es un resultado del programa.
+  if (caminosConCicloCortado > 0) {
+    resumen.push(
+      `⚠️ En ${caminosConCicloCortado.toLocaleString("es")} de ${caminosExplorados.toLocaleString("es")} caminos algún ciclo llegó al límite de vueltas y se cortó: ` +
+      "lo que pasó después no es lo que haría el programa sin ese límite. Lo que aparece solo en esos caminos dice \"ciclo cortado\"."
+    );
+  }
 
   if (huboDeadlock) {
-    resumen.push(`❌ Deadlock encontrado en ${deadlocks.length} de ${caminosExplorados} camino${caminosExplorados === 1 ? "" : "s"}.`);
+    const soloConCorte = deadlocks.every(d => d.cicloCortado);
+    resumen.push(`❌ Deadlock encontrado en ${deadlocks.length} de ${caminosExplorados} camino${caminosExplorados === 1 ? "" : "s"}${soloConCorte ? " (ciclo cortado)" : ""}.`);
   } else {
     resumen.push("✅ Sin deadlock en los caminos explorados.");
   }
@@ -111,7 +123,7 @@ function renderResultado(panel, data) {
       const entradas = valoresPorVariable[nombre];
       const total = entradas.reduce((acc, [, cant]) => acc + cant, 0);
       const detalle = entradas
-        .map(([valor, cant]) => `${valor} (${Math.round((cant / total) * 100)}%)`)
+        .map(([valor, cant]) => `${valor} (${Math.round((cant / total) * 100)}%${conCorte(nombre, valor) ? ", ciclo cortado" : ""})`)
         .join(", ");
       const marca = entradas.length > 1 ? "⚠️ " : "";
       valores.push(`  ${marca}${nombre}: ${detalle}`);
@@ -127,14 +139,14 @@ function renderResultado(panel, data) {
   const textoSalidas = [];
   if (salidasDistintas) {
     textoSalidas.push(`⚠️ La consola puede terminar con ${salidasConsola.length} salidas distintas:`);
-    salidas.forEach(({ salida, cantidad }, i) => {
-      textoSalidas.push(`  ${i + 1}. ${resumirSalida(salida)} (${Math.round((cantidad / totalSalidas) * 100)}%)`);
+    salidas.forEach(({ salida, cantidad, cicloCortado }, i) => {
+      textoSalidas.push(`  ${i + 1}. ${resumirSalida(salida)} (${Math.round((cantidad / totalSalidas) * 100)}%${cicloCortado ? ", ciclo cortado" : ""})`);
     });
     if (salidasConsola.length > salidas.length) {
       textoSalidas.push(`  … y ${salidasConsola.length - salidas.length} más`);
     }
   } else if (salidasConsola.length === 1 && salidasConsola[0].salida !== "") {
-    textoSalidas.push("Salida de consola: siempre la misma.");
+    textoSalidas.push(`Salida de consola: siempre la misma${salidasConsola[0].cicloCortado ? " (ciclo cortado)" : ""}.`);
   }
 
   panel.className = huboDeadlock
@@ -159,7 +171,7 @@ function renderResultado(panel, data) {
   if (valores.length > 0) agregarTexto(valores.join("\n"));
   if (huboVariacion) {
     agregarTexto("Ver en Paso a paso un camino que termina con:");
-    agregarBotones(caminosPorValor(valoresPorVariable, caminoPorValor));
+    agregarBotones(caminosPorValor(valoresPorVariable, caminoPorValor, conCorte));
   }
   if (textoSalidas.length > 0) agregarTexto(textoSalidas.join("\n"));
   if (salidasDistintas) {
@@ -181,11 +193,11 @@ function resumirSalida(salida) {
   return enUnaLinea.length > MAX_LARGO_SALIDA ? `${enUnaLinea.slice(0, MAX_LARGO_SALIDA)}…` : enUnaLinea;
 }
 
-// Los caminos que llevaron a deadlock, los más cortos primero (son los más
-// fáciles de seguir).
+// Los caminos que llevaron a deadlock: primero los que no cortaron ningún
+// ciclo, y los más cortos primero (son los más fáciles de seguir).
 function caminosHastaDeadlock(deadlocks) {
   const caminos = [...deadlocks]
-    .sort((a, b) => a.secuencia.length - b.secuencia.length)
+    .sort((a, b) => Number(a.cicloCortado ?? false) - Number(b.cicloCortado ?? false) || a.secuencia.length - b.secuencia.length)
     .slice(0, MAX_CAMINOS_A_REPRODUCIR);
   return caminos.map(({ secuencia }, i) => ({
     texto: caminos.length === 1 ? "Ver en Paso a paso" : `Ver camino ${i + 1} en Paso a paso`,
@@ -196,14 +208,14 @@ function caminosHastaDeadlock(deadlocks) {
 
 // Un camino por cada valor final de las variables que pueden terminar distinto
 // (las que muestran una race condition).
-function caminosPorValor(valoresPorVariable, caminoPorValor) {
+function caminosPorValor(valoresPorVariable, caminoPorValor, conCorte) {
   const caminos = [];
   for (const nombre of Object.keys(valoresPorVariable).sort()) {
     const entradas = valoresPorVariable[nombre];
     if (entradas.length < 2) continue;
     for (const [valor] of entradas) {
       caminos.push({
-        texto: `${nombre} = ${valor}`,
+        texto: `${nombre} = ${valor}${conCorte(nombre, valor) ? " (ciclo cortado)" : ""}`,
         titulo: `Reproduce un entrelazado en el que ${nombre} termina valiendo ${valor}`,
         secuencia: caminoPorValor[nombre][valor],
       });

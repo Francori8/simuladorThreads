@@ -1276,3 +1276,18 @@ test("explorar(): el paso que deja a un thread en la puerta del monitor no conmu
     assert.ok(r.salidasConsola.has("1\n0\n0"), `semilla ${semilla}`);
   }
 });
+
+test("explorar() separa lo que solo pasa cuando un ciclo llega al límite de vueltas", () => {
+  // Con límite 3 la espera activa de Peterson se corta y el thread entra a la
+  // sección crítica sin permiso: seccionCritica = 1 solo pasa así, y no es un
+  // resultado del algoritmo. Un while(true) corta en todos los caminos.
+  const peterson = new Explorador(ejemplos.flatMap(c => c.ejemplos).find(e => e.id === "a2").texto, 3).explorar();
+  assert.equal(peterson.truncado, false);
+  assert.ok(peterson.caminosConCicloCortado > 0);
+  assert.deepEqual(valoresDe(peterson, "seccionCritica"), ["1", "2"]);
+  assert.deepEqual([...peterson.valoresConCicloCortado.seccionCritica], ["1"]);
+
+  const splitMutex = new Explorador(ejemplos.flatMap(c => c.ejemplos).find(e => e.id === "s1").texto, 3).explorar();
+  assert.equal(splitMutex.caminosConCicloCortado, splitMutex.caminosExplorados);
+  assert.ok([...splitMutex.salidasConsola.values()].every(s => s.cicloCortado));
+});
