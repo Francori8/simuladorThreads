@@ -368,7 +368,8 @@ Thread(1, 'T2'){
     print('b')
   }
 }`,
-  // "0·1" se perdía si T1 agrupaba su sección mientras el hijo podía ser cortado
+  // "0·1" se perdía: el hijo deja a T2 en la puerta, y la sección agrupada de
+  // T1 lo deshabilitaba y lo volvía a habilitar (como printEnSeccion)
   hijoUsaMonitor: `
 monitor M {
   local Int n = 1

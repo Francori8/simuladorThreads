@@ -6,12 +6,12 @@ import { huella } from "./huella.js";
 import { Escritura, EscrituraIndexada, LanzarThreads } from "./instrucciones.js";
 
 // Muestreo al azar dentro de explorar(): desde cuántos caminos, y cada cuántos
-const MUESTREO_DESDE = 20000;
+const MUESTREO_DESDE = 50000;
 const MUESTREO_CADA  = 10;
 
 // Estados guardados en la caché de explorar(), como mucho: pasado eso no se
 // guardan más (solo se pierde poda, nunca un resultado). Pone un techo a la
-// memoria en programas que no terminan; Lectores-Escritores usa unos 40.000.
+// memoria en programas que no terminan; Lectores-Escritores usa unos 80.000.
 const MAX_EXPLORADOS = 300000;
 
 // Explorador: corre el mismo motor de ejecución que Simulador/pasoapaso, pero
@@ -166,6 +166,22 @@ export default class Explorador {
           evento.corto.push(...micro.corto);
         } while (!result.done && Explorador.#sigueSolo(estadoGlobal, micro, estado, noProtegidos));
         evento.esperan = estado.esperan;
+        // Los que habilitó el paso entero: no estaban habilitados al empezar y
+        // lo están al terminar. Un paso agrupado puede deshabilitar a otro a
+        // mitad de camino y volver a habilitarlo (toma el lock que el otro
+        // espera en la puerta, y lo suelta): visto de afuera no lo habilitó, y
+        // anotarlo como su habilitador agregaba un happens-before falso que
+        // ocultaba la carrera entre los dos.
+        evento.habilito = [...new Set(evento.habilito)].filter(h => !habilitados.includes(h) && estado.habilitados.includes(h));
+        // Un paso que termina con el thread en la puerta (lo que sigue es tomar
+        // un recurso ocupado, ver #clasificar) es más corto que el que daría
+        // ese mismo thread con el recurso libre, donde sigue de largo. Para
+        // DPOR el próximo paso de un thread tiene que ser uno solo, así que se
+        // le anota también el acceso de tomarlo: si no, el acercamiento sin
+        // accesos parecía conmutar con todo (en un sleep set no se despertaba,
+        // y se lo elegía para adelantar algo que con el recurso libre no
+        // hace).
+        if (evento.hilo !== null && estado.esperan.has(evento.hilo)) evento.accesos.push(estado.esperan.get(evento.hilo));
         if (evento.hilo !== null) evento.accesos = Explorador.#seccionesCompletas(evento.accesos, estadoGlobal.threads[evento.hilo]);
         eventos.push(evento);
       }
@@ -270,15 +286,9 @@ export default class Explorador {
   //    global). Un hilo hijo nunca agrupa: cada paso suyo lee su propia vida
   //    (ver Hilo.ejecutarPaso), que no protege ningún lock, y así el padre
   //    puede terminar a mitad de la sección (el hijo muere con el lock tomado
-  //    y los atributos a medio cambiar). Y mientras haya hijos que su padre
-  //    todavía puede cortar, tampoco agrupan los demás: sin esto se pierden
-  //    órdenes cuando un hijo usa un monitor que otro usa en una sección
-  //    agrupada (ver el test "un hijo que usa un monitor no deja agrupar"),
-  //    aunque el orden que falta no corte a nadie. (Antes la razón era que el
-  //    padre cortaba al hijo listo pero no al bloqueado; hoy corta a los dos,
-  //    y el porqué de esta pérdida está sin explicar.) Tampoco se agrupan
-  //    los atributos de un monitor que alguien lee sin su lock (al pasarlo a
-  //    texto, `noProtegidos`): ese puede ver la sección a medias.
+  //    y los atributos a medio cambiar). Tampoco se agrupan los atributos de
+  //    un monitor que alguien lee sin su lock (al pasarlo a texto,
+  //    `noProtegidos`): ese puede ver la sección a medias.
   // Y nunca sigue si habilitó o cortó a otro thread, o si ya no está
   // habilitado. Ni antes de tomar un segundo lock: entre tener uno y pedir
   // otro tiene que poder correr otro thread, o se pierde la espera circular
@@ -290,7 +300,6 @@ export default class Explorador {
     const proximoLock = hilo.proximaInstruccion?.monitorQueToma?.(hilo);
     if (proximoLock && proximoLock.lock !== hilo && hilo.monitoresTomados().length > 0) return false;
     if (micro.accesos.length === 0) return true;
-    if (estadoGlobal.threads.some(th => Explorador.#cortable(th))) return false;
     const protegidos = new Set(hilo.monitoresTomados().flatMap(m => m.recursosProtegidos()));
     return micro.accesos.every(a => protegidos.has(a.base) && !noProtegidos.has(a.base));
   }
@@ -477,7 +486,7 @@ export default class Explorador {
       // reales: lo que encuentran es válido, aunque no forman parte de la
       // garantía exhaustiva (que de todos modos ya no se iba a cumplir). El
       // umbral es alto porque con la caché hay programas que terminan después
-      // de miles de ejecuciones (Lectores-Escritores, unas 20.000): ahí el
+      // de miles de ejecuciones (Lectores-Escritores, unas 35.000): ahí el
       // muestreo solo sumaba tiempo.
       if (corridas > MUESTREO_DESDE && corridas % MUESTREO_CADA === 0) {
         let eleccionesAlAzar = 0;

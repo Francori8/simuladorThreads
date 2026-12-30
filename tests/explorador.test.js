@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import Explorador from "../explorador.js";
 import ejemplos from "../ejemplo.js";
-import { fuerzaBruta, resultadoDe } from "../validacion/oraculos.mjs";
+import { fuerzaBruta, exhaustivoConEstados, resultadoDe } from "../validacion/oraculos.mjs";
 
 // Etapa 1, tarea 1: validar que ejecutarSecuencia([]) (sin forzar nada, toma
 // siempre el primer thread preparado) da un resultado determinista y
@@ -1158,11 +1158,15 @@ test("explorar() no pierde un orden cuando el hijo que corta su padre duerme (sl
   }
 });
 
-test("explorar(): un hijo que usa un monitor no deja agrupar las secciones críticas de los demás", () => {
+test("explorar(): una sección agrupada no habilita al thread que espera en la puerta del monitor", () => {
   // "0·1" sale si el hijo lee el monitor e imprime antes de que T2 entre a
-  // ver, y T1 incrementa al final. Ese orden no corta a nadie, pero si T1
-  // corría su sección de una vez (ver Explorador.#sigueSolo) mientras el hijo
-  // podía ser cortado, se perdía con la mitad de los órdenes al azar.
+  // ver, y T1 incrementa al final. Las secciones del hijo no se agrupan, así
+  // que T2 puede quedar en la puerta mientras el hijo tiene el lock; cuando
+  // lo suelta, la sección agrupada de T1 deshabilitaba a T2 y lo volvía a
+  // habilitar, y eso contaba como si T1 lo hubiera habilitado: un
+  // happens-before falso que ocultaba la carrera entre los dos. Se perdía con
+  // la mitad de los órdenes al azar (antes lo tapaba no agrupar mientras
+  // hubiera hijos que su padre pudiera cortar).
   const codigo = `
     monitor M {
       local Int n = 1
@@ -1193,5 +1197,82 @@ test("explorar(): un hijo que usa un monitor no deja agrupar las secciones crít
   for (let semilla = 1; semilla <= 40; semilla++) {
     const r = conSemilla(semilla, () => new Explorador(codigo).explorar());
     assert.deepEqual([...r.salidasConsola.keys()].sort(), ["0\n1", "0\n2", "1", "1\n0", "2", "2\n0"], `semilla ${semilla}`);
+  }
+});
+
+test("explorar(): lo mismo sin hilos hijos, con un print que parte una sección crítica", () => {
+  // El print de valor deja a T3 con el lock entre dos pasos: T2 puede quedar
+  // en la puerta, y después pasa lo mismo que en el test anterior
+  const codigo = `
+    monitor M {
+      local Int n = 1
+      function inc() {
+        n = n + 1
+      }
+      function ver() {
+        print(n)
+      }
+      function valor() {
+        print('v')
+        return n
+      }
+    }
+    global Int y = 0
+    global M m = new M()
+    Thread(1, 'T1'){
+      m.inc()
+    }
+    Thread(1, 'T2'){
+      m.ver()
+    }
+    Thread(1, 'T3'){
+      y = m.valor()
+    }
+  `;
+  const esperado = exhaustivoConEstados(codigo, 3);
+  assert.ok(esperado.completo);
+  for (let semilla = 1; semilla <= 40; semilla++) {
+    const r = conSemilla(semilla, () => new Explorador(codigo).explorar());
+    assert.deepEqual([...r.salidasConsola.keys()].sort(), [...esperado.salidas].sort(), `semilla ${semilla}`);
+  }
+});
+
+test("explorar(): el paso que deja a un thread en la puerta del monitor no conmuta con todo", () => {
+  // "1·0·0" sale si el hijo avisa antes de que T1 vea el monitor, y los dos
+  // print(x) van después. Cuando T1 llegaba a la puerta con el lock tomado
+  // por el hijo, ese acercamiento no tenía accesos: parecía conmutar con
+  // todo, y se lo elegía para adelantar el print de T1, aunque con el lock
+  // libre T1 sigue de largo e imprime 0 (ver Explorador.#correr).
+  const codigo = `
+    monitor M {
+      local Int n = 0
+      function avisar() {
+        n = n + 1
+        notify()
+      }
+      function ver() {
+        print(n)
+      }
+    }
+    global Int x = 0
+    global Semaphore w = new Semaphore(1)
+    global M m = new M()
+    Thread(1, 'T0'){
+      print(x)
+    }
+    Thread(1, 'T1'){
+      m.ver()
+    }
+    Thread(1, 'T2'){
+      Thread(1){
+        w.acquire()
+        m.avisar()
+      }
+      print(x)
+    }
+  `;
+  for (let semilla = 1; semilla <= 20; semilla++) {
+    const r = conSemilla(semilla, () => new Explorador(codigo, 2).explorar());
+    assert.ok(r.salidasConsola.has("1\n0\n0"), `semilla ${semilla}`);
   }
 });
